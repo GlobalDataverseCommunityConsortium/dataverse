@@ -221,6 +221,13 @@ After erasure, attempts to download the file return HTTP ``410 Gone``. This appl
 - Bulk or bundle downloads that include an erased file.
 - Access requests via ``POST /api/access/datafile/{id}/requestAccess``.
 
+Archival Bags and OAI-ORE Exports
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An archival bag (see :ref:`BagIt Export`) that is created after the erasure does not contain the erased file. In the OAI-ORE metadata, in the bag and in the export of the dataset, the file is not part of ``ore:aggregates``. It is listed in ``dvcore:erasedFiles`` instead, with its identifier, name, path, size, format and checksum, the date of and the reason for the erasure, and the user who erased it. The export is public, so the reason must not contain personal data or other confidential information. The number of erased files is in the ``Dataverse-Erased-Files`` element of ``bag-info.txt``.
+
+Bags that were created before the erasure still contain the file. These must be dealt with in the system where they are stored.
+
 Draft Version Handling
 ~~~~~~~~~~~~~~~~~~~~~~
 
