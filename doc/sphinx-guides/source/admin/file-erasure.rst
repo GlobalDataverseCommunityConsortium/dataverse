@@ -218,8 +218,29 @@ Download and Access Blocking
 After erasure, attempts to download the file return HTTP ``410 Gone``. This applies to:
 
 - Single-file downloads via ``GET /api/access/datafile/{id}``.
-- Bulk or bundle downloads that include an erased file.
+- Bulk or bundle downloads that include an erased file, including the download of a dataset version that contains it. The download is refused as a whole, because it could otherwise be mistaken for the complete dataset. It remains possible to download only the other files, or a version that does not include the erased file.
+- The DDI metadata, the data tables (``GET /api/files/{id}/dataTables``) and the auxiliary files of an erased file.
 - Access requests via ``POST /api/access/datafile/{id}/requestAccess``.
+
+For downloads, DDI metadata, data tables and auxiliary files, the response lists the erased files. The path is only included if the file is in a released version, and the reason for the erasure is never included:
+
+.. code-block:: json
+
+   {
+     "status": "ERROR",
+     "code": 410,
+     "message": "The download would be incomplete, because the following files have been erased. Request only the other files, or a version of the dataset that does not include the erased files.",
+     "erasedFiles": [
+       {
+         "id": 42,
+         "persistentId": "doi:10.5072/FK2...",
+         "path": "data/measurements.csv",
+         "erasedOn": "2026-01-02T03:04:05Z"
+       }
+     ]
+   }
+
+The citation of an erased file remains available.
 
 Draft Version Handling
 ~~~~~~~~~~~~~~~~~~~~~~

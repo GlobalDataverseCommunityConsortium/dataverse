@@ -1032,6 +1032,11 @@ public class DataFileServiceBean implements java.io.Serializable {
             return false; 
         } 
 
+        // The thumbnails are erased with the file, but the flag below is not cleared
+        if (FileUtil.isErased(file)) {
+            return false;
+        }
+
         // If this file already has the "thumbnail generated" flag set,
         // we'll just trust that:
         if (file.isPreviewImageAvailable()) {

@@ -206,6 +206,8 @@ public class Access extends AbstractApiBean {
         DataverseRequest req = createDataverseRequest(getRequestUser(crc));
         DataFile df = findDataFileUserCanSeeOrDieWrapper(fileId, req);
         
+        ErasedFilesException.throwIfErased(df);
+
         // This will throw a ForbiddenException if access isn't authorized:
         checkAuthorization(req.getUser(), df);
         if (checkGuestbookRequiredResponse(req.getUser(), uriInfo, df, gbrids)) {
@@ -332,9 +334,7 @@ public class Access extends AbstractApiBean {
             // (nobody should ever be using this API on a harvested DataFile)!
         }
         
-        if (FileUtil.isErased(df)) {
-            throw new WebApplicationException(Response.status(Response.Status.GONE).entity("Datafile " + fileId + " has been erased.").build());
-        }
+        ErasedFilesException.throwIfErased(df);
                
         // This will throw a ForbiddenException if access isn't authorized:
         checkAuthorization(req.getUser(), df);
@@ -589,10 +589,6 @@ public class Access extends AbstractApiBean {
                     // (nobody should ever be using this API on a harvested DataFile)!
                 }
 
-                if (FileUtil.isErased(df)) {
-                    throw new WebApplicationException(Response.status(Response.Status.GONE).entity("Datafile " + df.getId() + " has been erased.").build());
-                }
-
                 // Make sure all files are from the same dataset
                 if (datasetId == null) {
                     datasetId = df.getOwner().getId();
@@ -604,11 +600,18 @@ public class Access extends AbstractApiBean {
                 }
 
                 // This will throw a ForbiddenException if access isn't authorized:
-                checkAuthorization(req.getUser(), df);
+                // (an erased file is reported below, whether or not the user had access to it)
+                if (!FileUtil.isErased(df)) {
+                    checkAuthorization(req.getUser(), df);
+                }
 
                 datafilesList.add(df);
             }
         }
+        if (datafilesList.size() == 1) {
+            ErasedFilesException.throwIfErased(datafilesList.getFirst());
+        }
+        ErasedFilesException.throwIfAnyErased(datafilesList);
         return datafilesList;
     }
 
@@ -725,6 +728,8 @@ public class Access extends AbstractApiBean {
         DataverseRequest req = createDataverseRequest(getRequestUser(crc));
         dataFile = findDataFileUserCanSeeOrDieWrapper(fileId, req);
         
+        ErasedFilesException.throwIfErased(dataFile);
+
         // This will throw a ForbiddenException if access isn't authorized:
         checkAuthorization(req.getUser(), dataFile);
 
@@ -806,6 +811,8 @@ public class Access extends AbstractApiBean {
         DataverseRequest req = createDataverseRequest(user);
         DataFile df = findDataFileUserCanSeeOrDieWrapper(fileId, req);
 
+        ErasedFilesException.throwIfErased(df);
+
         List<AuxiliaryFile> auxFileList = auxiliaryFileService.findAuxiliaryFiles(df, origin);
 
         if (auxFileList == null || auxFileList.isEmpty()) {
@@ -857,6 +864,8 @@ public class Access extends AbstractApiBean {
         DataverseRequest req = createDataverseRequest(getRequestUser(crc));
         DataFile df = findDataFileUserCanSeeOrDieWrapper(fileId, req);
         
+        ErasedFilesException.throwIfErased(df);
+
         DownloadInfo dInfo = new DownloadInfo(df);
         boolean publiclyAvailable = false; 
 
@@ -1286,6 +1295,9 @@ public class Access extends AbstractApiBean {
         } catch (FileDownloadServiceBean.MultipleDatasetsException e) {
             return error(BAD_REQUEST, BundleUtil.getStringFromBundle("access.api.download.failure.multipleDatasets"));
         }
+        // Before anything is streamed or recorded in the guestbook
+        ErasedFilesException.throwIfAnyErased(selectedDataFiles);
+
         if(!selectedDataFiles.isEmpty()) {
 
             for (DataFile df : selectedDataFiles) {
@@ -1473,6 +1485,9 @@ public class Access extends AbstractApiBean {
         if (df == null || (df.isLocallyFAIR() && !permissionSvc.hasLocallyFAIRAccess(req, df))) {
             logger.warning("Preview: datafile service could not locate a DataFile object for id "+fileId+"!");
             return null; 
+        }
+        if (FileUtil.isErased(df)) {
+            return null;
         }
         
         StorageIO<DataFile> thumbnailDataAccess = null;

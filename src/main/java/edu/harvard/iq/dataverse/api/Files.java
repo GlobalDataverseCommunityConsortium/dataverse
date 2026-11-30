@@ -1305,6 +1305,8 @@ public class Files extends AbstractApiBean {
         } catch (WrappedResponse e) {
             return notFound("File not found for given id.");
         }
+        // The variables and their statistics are derived from the erased content
+        ErasedFilesException.throwIfErased(dataFile);
         if (dataFile.isRestricted() || FileUtil.isActivelyEmbargoed(dataFile)) {
             boolean hasPermissionToDownloadFile = permissionSvc.requestOn(dataverseRequest, dataFile).has(Permission.DownloadFile);
             if (!hasPermissionToDownloadFile) {
