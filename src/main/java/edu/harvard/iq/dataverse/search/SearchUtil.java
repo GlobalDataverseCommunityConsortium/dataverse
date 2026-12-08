@@ -20,6 +20,9 @@ public class SearchUtil {
         if (query == null) {
             return null;
         }
+        if (query.contains("{!")) {
+            throw new IllegalArgumentException("Solr local parameters are not allowed in search queries.");
+        }
         String[] colonParts = query.split(":");
         if (colonParts.length > 0) {
             String first = colonParts[0];
@@ -45,6 +48,13 @@ public class SearchUtil {
         return query;
     }
 
+    public static String sanitizeFilterQuery(String filterQuery) {
+        if (filterQuery != null && filterQuery.contains("{!")) {
+            throw new IllegalArgumentException("Solr local parameters are not allowed in filter queries.");
+        }
+        return filterQuery;
+    }
+
     public static SolrInputDocument createSolrDoc(DvObjectSolrDoc dvObjectSolrDoc) {
         if (dvObjectSolrDoc == null) {
             return null;
@@ -68,8 +78,18 @@ public class SearchUtil {
     }
 
     public static SortBy getSortBy(String sortField, String sortOrder) throws Exception {
+        return getSortBy(sortField, sortOrder, SearchFields.RELEVANCE);
+    }
+
+    public static SortBy getSortBy(String sortField, String sortOrder, String defaultSortField) throws Exception {
+        List<String> allowedDefaultSortFieldValues = SortBy.allowedFieldStrings();
+        if (!allowedDefaultSortFieldValues.contains(defaultSortField)) {
+            throw new Exception("The 'defaultSortField' was set to '" + defaultSortField + "' but expected one of " + allowedDefaultSortFieldValues + ".");
+        }
 
         if (StringUtils.isBlank(sortField)) {
+            sortField = defaultSortField;
+        } else if (sortField.equals("relevance")) {
             sortField = SearchFields.RELEVANCE;
         } else if (sortField.equals("name")) {
             // "name" sounds better than "name_sort" so we convert it here so users don't have to pass in "name_sort"

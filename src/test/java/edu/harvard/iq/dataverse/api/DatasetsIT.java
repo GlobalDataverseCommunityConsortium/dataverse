@@ -12,7 +12,10 @@ import edu.harvard.iq.dataverse.datavariable.VariableMetadataDDIParser;
 import edu.harvard.iq.dataverse.settings.SettingsServiceBean;
 import edu.harvard.iq.dataverse.util.BundleUtil;
 import edu.harvard.iq.dataverse.util.SystemConfig;
-import edu.harvard.iq.dataverse.util.json.*;
+import edu.harvard.iq.dataverse.util.json.JSONLDUtil;
+import edu.harvard.iq.dataverse.util.json.JsonParseException;
+import edu.harvard.iq.dataverse.util.json.JsonParser;
+import edu.harvard.iq.dataverse.util.json.JsonUtil;
 import edu.harvard.iq.dataverse.util.xml.XmlUtil;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
@@ -20,21 +23,13 @@ import io.restassured.parsing.Parser;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
-import jakarta.json.Json;
-import jakarta.json.JsonArray;
-import jakarta.json.JsonObject;
-import jakarta.json.JsonObjectBuilder;
-import jakarta.json.JsonValue;
-import jakarta.json.JsonArrayBuilder;
+import jakarta.json.*;
 import jakarta.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.hamcrest.CoreMatchers;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.*;
 import org.skyscreamer.jsonassert.JSONAssert;
 
 import javax.xml.stream.XMLInputFactory;
@@ -43,11 +38,11 @@ import javax.xml.stream.XMLStreamReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
+import java.time.Year;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.logging.Logger;
@@ -60,7 +55,6 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.path.json.JsonPath.with;
 import static jakarta.ws.rs.core.Response.Status.*;
 import static java.lang.Thread.sleep;
-import java.time.Year;
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.Matchers.contains;
 import static org.junit.jupiter.api.Assertions.*;
@@ -77,10 +71,6 @@ public class DatasetsIT {
 
         Response removeIdentifierGenerationStyle = UtilIT.deleteSetting(SettingsServiceBean.Key.IdentifierGenerationStyle);
         removeIdentifierGenerationStyle.then().assertThat()
-                .statusCode(200);
-
-        Response removeExcludeEmail = UtilIT.deleteSetting(SettingsServiceBean.Key.ExcludeEmailFromExport);
-        removeExcludeEmail.then().assertThat()
                 .statusCode(200);
 
         Response removeAnonymizedFieldTypeNames = UtilIT.deleteSetting(SettingsServiceBean.Key.AnonymizedFieldTypeNames);
@@ -101,16 +91,16 @@ public class DatasetsIT {
          */
     }
 
+    @AfterEach
+    public void afterEach() {
+        UtilIT.deleteSetting(SettingsServiceBean.Key.ExcludeEmailFromExport);
+    }
 
     @AfterAll
     public static void afterClass() {
 
         Response removeIdentifierGenerationStyle = UtilIT.deleteSetting(SettingsServiceBean.Key.IdentifierGenerationStyle);
         removeIdentifierGenerationStyle.then().assertThat()
-                .statusCode(200);
-
-        Response removeExcludeEmail = UtilIT.deleteSetting(SettingsServiceBean.Key.ExcludeEmailFromExport);
-        removeExcludeEmail.then().assertThat()
                 .statusCode(200);
 
         Response removeAnonymizedFieldTypeNames = UtilIT.deleteSetting(SettingsServiceBean.Key.AnonymizedFieldTypeNames);
@@ -306,7 +296,7 @@ public class DatasetsIT {
         grantRole.prettyPrint();
         grantRole.then().assertThat()
                 .body("message", containsString(BundleUtil.getStringFromBundle("datasets.api.grant.role.assignee.has.role.error")))
-                .statusCode(FORBIDDEN.getStatusCode());
+                .statusCode(CONFLICT.getStatusCode());
 
         // Create another random user: 
         
@@ -379,7 +369,7 @@ public class DatasetsIT {
         Response updateDataverseResponse = UtilIT.updateDataverse(dataverseAlias, dv, adminApiToken);
         updateDataverseResponse.prettyPrint();
 
-        JsonArrayBuilder metadataBlocks = Json.createArrayBuilder();
+        JsonArrayBuilder metadataBlocks = JsonUtil.createArrayBuilder();
         metadataBlocks.add("citation");
         metadataBlocks.add("journal");
         metadataBlocks.add("socialscience");
@@ -398,11 +388,15 @@ public class DatasetsIT {
                 .body("data.effectiveDatasetFileCountLimit", equalTo(500))
                 .body("data.datasetFileCountLimit", equalTo(null));
 
-        // create dataset with datasetFileCountLimit = 100
-        String pathToJsonFile = "scripts/search/tests/data/dataset-finch1-fileLimit.json";
+        // create dataset and then set datasetFileCountLimit = 100 via admin API
+        String pathToJsonFile = "scripts/search/tests/data/dataset-finch1.json";
         createDatasetResponse = UtilIT.createDatasetViaNativeApi(dataverseAlias, pathToJsonFile, apiToken);
         createDatasetResponse.prettyPrint();
         Integer datasetId2 = UtilIT.getDatasetIdFromResponse(createDatasetResponse);
+        String persistentId = UtilIT.getDatasetPersistentIdFromResponse(createDatasetResponse);
+
+        Response setLimitResponse = UtilIT.updateDatasetFilesLimits(persistentId, 100, adminApiToken);
+        setLimitResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         datasetAsJson = UtilIT.nativeGet(datasetId2, apiToken);
         datasetAsJson.prettyPrint();
@@ -410,7 +404,6 @@ public class DatasetsIT {
                 .statusCode(OK.getStatusCode())
                 .body("data.effectiveDatasetFileCountLimit", equalTo(100))
                 .body("data.datasetFileCountLimit", equalTo(100));
-        String persistentId = JsonPath.from(datasetAsJson.getBody().asString()).getString("data.latestVersion.datasetPersistentId");
 
         // Update dataset with datasetFileCountLimit = 1
         Response updateDatasetResponse = UtilIT.updateDatasetFilesLimits(persistentId, 1, adminApiToken);
@@ -491,7 +484,7 @@ public class DatasetsIT {
         createDataverseResponse.prettyPrint();
         String dataverseAlias = UtilIT.getAliasFromResponse(createDataverseResponse);
 
-        JsonArrayBuilder metadataBlocks = Json.createArrayBuilder();
+        JsonArrayBuilder metadataBlocks = JsonUtil.createArrayBuilder();
         metadataBlocks.add("citation");
         metadataBlocks.add("journal");
         metadataBlocks.add("socialscience");
@@ -810,6 +803,113 @@ public class DatasetsIT {
                 .statusCode(OK.getStatusCode());
     }
     
+    /**
+     * A child of a compound field, such as authorName, may only be sent inside its parent. Sending
+     * it as a top level field used to create a field with no parent, which neither the UI nor the
+     * exporters can cope with. See #12752.
+     */
+    @Test
+    public void testChildFieldAsPrimitiveIsRejected() {
+
+        Response createUser = UtilIT.createRandomUser();
+        createUser.then().assertThat().statusCode(OK.getStatusCode());
+        String apiToken = UtilIT.getApiTokenFromResponse(createUser);
+
+        Response createDataverse = UtilIT.createRandomDataverse(apiToken);
+        createDataverse.then().assertThat().statusCode(CREATED.getStatusCode());
+        String dataverseAlias = UtilIT.getAliasFromResponse(createDataverse);
+
+        Response createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverseAlias, apiToken);
+        createDataset.then().assertThat().statusCode(CREATED.getStatusCode());
+        Integer datasetId = UtilIT.getDatasetIdFromResponse(createDataset);
+        String datasetPersistentId = UtilIT.getDatasetPersistentIdFromResponse(createDataset);
+
+        String childAsPrimitive = """
+        {
+          "fields": [
+            {
+              "typeName": "authorName",
+              "value": "Poe, Edgar Allen"
+            }
+          ]
+        }
+        """;
+
+        Response editMetadata = UtilIT.editVersionMetadataFromJsonStr(datasetPersistentId, childAsPrimitive, apiToken);
+        editMetadata.prettyPrint();
+        editMetadata.then().assertThat()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .body("message", containsString("authorName"));
+
+        Response deleteMetadata = UtilIT.deleteDatasetMetadataFromJsonStr(datasetPersistentId, childAsPrimitive, apiToken);
+        deleteMetadata.prettyPrint();
+        deleteMetadata.then().assertThat().statusCode(BAD_REQUEST.getStatusCode());
+
+        // The same must hold for the JSON-LD/semantic metadata API.
+        String childAsPrimitiveJsonLd = """
+        {
+          "citation:authorName": "Poe, Edgar Allen",
+          "@context": {
+            "citation": "https://dataverse.org/schema/citation/"
+          }
+        }
+        """;
+
+        Response updateSemantic = UtilIT.updateDatasetJsonLDMetadata(datasetId, apiToken, childAsPrimitiveJsonLd, false);
+        updateSemantic.prettyPrint();
+        updateSemantic.then().assertThat().statusCode(BAD_REQUEST.getStatusCode());
+
+        // The delete path has its own loop in JSONLDUtil, so cover it explicitly.
+        Response deleteSemantic = UtilIT.deleteDatasetJsonLDMetadata(datasetId, apiToken, childAsPrimitiveJsonLd);
+        deleteSemantic.prettyPrint();
+        deleteSemantic.then().assertThat().statusCode(BAD_REQUEST.getStatusCode());
+
+        // The dataset should be untouched - in particular there should be no parentless authorName.
+        Response getDataset = UtilIT.nativeGet(datasetId, apiToken);
+        getDataset.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.latestVersion.metadataBlocks.citation.fields.typeName", not(hasItem("authorName")));
+
+        // parseField() also runs on the create path. A dataset whose top-level citation fields
+        // include a child field must be rejected with a clean 400 rather than a persistence error.
+        String datasetWithChildAsPrimitive = """
+        {
+          "datasetVersion": {
+            "license": {"name": "CC0 1.0", "uri": "http://creativecommons.org/publicdomain/zero/1.0"},
+            "metadataBlocks": {
+              "citation": {
+                "fields": [
+                  {
+                    "typeName": "authorName",
+                    "multiple": false,
+                    "typeClass": "primitive",
+                    "value": "Poe, Edgar Allan"
+                  }
+                ]
+              }
+            }
+          }
+        }
+        """;
+        Response createDatasetWithChild = UtilIT.createDataset(dataverseAlias, datasetWithChildAsPrimitive, apiToken);
+        createDatasetWithChild.prettyPrint();
+        createDatasetWithChild.then().assertThat().statusCode(BAD_REQUEST.getStatusCode());
+
+        // The template metadata API also calls parseField(). A template with a child field at
+        // top level must be rejected.
+        String templateWithChildAsPrimitive = """
+        {
+          "name": "Bad Template",
+          "fields": [
+            {"typeName": "authorName", "value": "Poe, Edgar Allan"}
+          ]
+        }
+        """;
+        Response createTemplateWithChild = UtilIT.createTemplate(dataverseAlias, templateWithChildAsPrimitive, apiToken);
+        createTemplateWithChild.prettyPrint();
+        createTemplateWithChild.then().assertThat().statusCode(BAD_REQUEST.getStatusCode());
+    }
+
     @Test
     public void testAddEmptyDatasetViaNativeAPI() {
 
@@ -828,7 +928,7 @@ public class DatasetsIT {
 
         createDatasetResponse.then().assertThat()
                 .statusCode(FORBIDDEN.getStatusCode())
-                .body("message", startsWith("Validation Failed: "));  
+                .body("message", equalTo(BundleUtil.getStringFromBundle("abstractApiBean.error.operationNotPermitted")));
         
         pathToJsonFile = "scripts/search/tests/data/datasetMissingReqFields.json";        
         createDatasetResponse = UtilIT.createDatasetViaNativeApi(dataverseAlias, pathToJsonFile, apiToken);
@@ -836,7 +936,7 @@ public class DatasetsIT {
         
         createDatasetResponse.then().assertThat()
                 .statusCode(FORBIDDEN.getStatusCode())
-                .body("message", startsWith("Validation Failed: "));
+                .body("message", equalTo(BundleUtil.getStringFromBundle("abstractApiBean.error.operationNotPermitted")));
  
     }
 
@@ -1157,6 +1257,47 @@ public class DatasetsIT {
         unpublishedDraft.then().assertThat()
                 .statusCode(OK.getStatusCode())
                 .body("data.files.size()", equalTo(1));
+
+        JsonObject datasetVersionJson = JsonUtil.getJsonObject(unpublishedDraft.asString()).getJsonObject("data");
+        JsonObjectBuilder unauthorizedUpdateBuilder = JsonUtil.createObjectBuilder();
+        datasetVersionJson.forEach((key, value) -> {
+            if (!"id".equals(key) && !"files".equals(key) && !"fileMetadatas".equals(key)) {
+                unauthorizedUpdateBuilder.add(key, value);
+            }
+        });
+        unauthorizedUpdateBuilder.add("id", datasetVersionJson.getJsonNumber("id").longValue() + 1);
+        Response unauthorizedUpdate = given()
+                .header(API_TOKEN_HTTP_HEADER, apiTokenNoPerms)
+                .contentType(ContentType.JSON)
+                .body(unauthorizedUpdateBuilder.build().toString())
+                .put("/api/datasets/" + datasetId + "/versions/:draft");
+        unauthorizedUpdate.then().assertThat().statusCode(FORBIDDEN.getStatusCode());
+
+        Response updateWithFiles = given()
+                .header(API_TOKEN_HTTP_HEADER, apiToken)
+                .contentType(ContentType.JSON)
+                .body(datasetVersionJson.toString())
+                .put("/api/datasets/" + datasetId + "/versions/:draft");
+        updateWithFiles.then().assertThat()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .body("message", containsString(BundleUtil.getStringFromBundle("datasets.api.updateDraftVersion.error.filesNotAllowed")));
+
+        JsonObjectBuilder updateWithoutFilesBuilder = JsonUtil.createObjectBuilder();
+        datasetVersionJson.forEach((key, value) -> {
+            if (!"id".equals(key) && !"files".equals(key) && !"fileMetadatas".equals(key)) {
+                updateWithoutFilesBuilder.add(key, value);
+            }
+        });
+        JsonObject updateWithoutFilesJson = updateWithoutFilesBuilder
+                .add("files", JsonUtil.createArrayBuilder())
+                .build();
+        Response updateWithoutFiles = given()
+                .header(API_TOKEN_HTTP_HEADER, apiToken)
+                .contentType(ContentType.JSON)
+                .body(updateWithoutFilesJson.toString())
+                .put("/api/datasets/" + datasetId + "/versions/:draft");
+        updateWithoutFiles.then().assertThat()
+                .statusCode(OK.getStatusCode());
 
         unpublishedDraft = UtilIT.getDatasetVersion(datasetPid, DS_VERSION_DRAFT, apiTokenNoPerms, excludeFiles, false);
         unpublishedDraft.prettyPrint();
@@ -1623,10 +1764,34 @@ public class DatasetsIT {
         Response exportDatasetAsDdi = UtilIT.exportDataset(datasetPersistentId, "ddi", apiToken);
         exportDatasetAsDdi.prettyPrint();
         exportDatasetAsDdi.then().assertThat()
+                .statusCode(OK.getStatusCode());       
+        
+
+        assertEquals(null, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.stdyDscr.stdyInfo.contact.@email"));
+        assertEquals(datasetPersistentId, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.docDscr.citation.titlStmt.IDNo"));
+
+        Response exportDatasetAsOpenAIRE = UtilIT.exportDataset(datasetPersistentId, "oai_datacite", apiToken);
+        System.out.print("$$$$$$$$$$$$$$$$$$$$$");
+        exportDatasetAsOpenAIRE.prettyPrint();
+         System.out.print("$$$$$$$$$$$$$$$$$$$$$");
+      exportDatasetAsOpenAIRE.then().assertThat()
+            .statusCode(OK.getStatusCode());
+        
+        assertEquals(null, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.stdyDscr.stdyInfo.contact.@email"));
+        assertEquals(datasetPersistentId, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.docDscr.citation.titlStmt.IDNo"));
+
+        Response exportDatasetAsDataCite = UtilIT.exportDataset(datasetPersistentId, "Datacite", apiToken);
+
+        exportDatasetAsDataCite.prettyPrint();
+
+        exportDatasetAsDataCite.prettyPrint();
+        exportDatasetAsDataCite.then().assertThat()
                 .statusCode(OK.getStatusCode());
 
         assertEquals(null, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.stdyDscr.stdyInfo.contact.@email"));
         assertEquals(datasetPersistentId, XmlPath.from(exportDatasetAsDdi.body().asString()).getString("codeBook.docDscr.citation.titlStmt.IDNo"));
+
+
 
         Response reexportAllFormats = UtilIT.reexportDatasetAllFormats(datasetPersistentId);
         reexportAllFormats.prettyPrint();
@@ -1757,11 +1922,6 @@ public class DatasetsIT {
         Response deleteUserResponse = UtilIT.deleteUser(username);
         deleteUserResponse.prettyPrint();
         assertEquals(200, deleteUserResponse.getStatusCode());
-
-        Response removeExcludeEmail = UtilIT.deleteSetting(SettingsServiceBean.Key.ExcludeEmailFromExport);
-        removeExcludeEmail.then().assertThat()
-                .statusCode(200);
-
     }
 
     @Disabled
@@ -2366,7 +2526,7 @@ public class DatasetsIT {
         failedGrantPermission.prettyPrint();
         failedGrantPermission.then().assertThat()
                 .body("message", containsString(BundleUtil.getStringFromBundle("datasets.api.grant.role.assignee.has.role.error")))
-                .statusCode(FORBIDDEN.getStatusCode());
+                .statusCode(CONFLICT.getStatusCode());
     }
 
     @Test
@@ -2611,7 +2771,7 @@ public class DatasetsIT {
         getRsyncScriptPermErrorGuest.then().assertThat()
                 .statusCode(UNAUTHORIZED.getStatusCode())
                 .contentType(ContentType.JSON)
-                .body("message", equalTo(AbstractApiBean.RESPONSE_MESSAGE_AUTHENTICATED_USER_REQUIRED));
+                .body("message", equalTo(ApiConstants.RESPONSE_MESSAGE_AUTHENTICATED_USER_REQUIRED));
 
         Response createNoPermsUser = UtilIT.createRandomUser();
         String noPermsUsername = UtilIT.getUsernameFromResponse(createNoPermsUser);
@@ -2620,7 +2780,7 @@ public class DatasetsIT {
         Response getRsyncScriptPermErrorNonGuest = UtilIT.getRsyncScript(datasetPersistentId, noPermsApiToken);
         getRsyncScriptPermErrorNonGuest.then().assertThat()
                 .contentType(ContentType.JSON)
-                .body("message", equalTo("User @" + noPermsUsername + " is not permitted to perform requested action."))
+                .body("message", equalTo(BundleUtil.getStringFromBundle("abstractApiBean.error.actionNotPermitted")))
                 .statusCode(UNAUTHORIZED.getStatusCode());
 
         boolean stopEarlyBecauseYouDoNotHaveDcmInstalled = true;
@@ -2782,7 +2942,7 @@ public class DatasetsIT {
         /*
         Can't find dataset - give bad dataset ID
          */
-        JsonObjectBuilder wrongDataset = Json.createObjectBuilder();
+        JsonObjectBuilder wrongDataset = JsonUtil.createObjectBuilder();
         String fakeDatasetId = "78921457982457921";
         wrongDataset.add("status", "validation passed");
         Response createSuperuser = UtilIT.createRandomUser();
@@ -2796,7 +2956,7 @@ public class DatasetsIT {
                 .statusCode(404)
                 .body("message", equalTo("Dataset with ID " + fakeDatasetId + " not found."));
 
-        JsonObjectBuilder badNews = Json.createObjectBuilder();
+        JsonObjectBuilder badNews = JsonUtil.createObjectBuilder();
         // Status options are documented at https://github.com/sbgrid/data-capture-module/blob/master/doc/api.md#post-upload
         badNews.add("status", "validation failed");
         Response uploadFailed = UtilIT.dataCaptureModuleChecksumValidation(datasetPersistentId, badNews.build(), superuserApiToken);
@@ -2864,7 +3024,7 @@ public class DatasetsIT {
          *
          * @todo How can we test that the email notification looks ok?
          */
-        JsonObjectBuilder goodNews = Json.createObjectBuilder();
+        JsonObjectBuilder goodNews = JsonUtil.createObjectBuilder();
         goodNews.add("status", "validation passed");
         goodNews.add("uploadFolder", uploadFolder);
         goodNews.add("totalSize", totalSize);
@@ -2958,7 +3118,7 @@ public class DatasetsIT {
         createLinkingDatasetResponse = UtilIT.createDatasetLink(datasetId.longValue(), dataverseAlias, apiToken2);
         createLinkingDatasetResponse.prettyPrint();
         createLinkingDatasetResponse.then().assertThat()
-                .body("message", equalTo("User @" + username2 + " is not permitted to perform requested action."))
+                .body("message", equalTo(BundleUtil.getStringFromBundle("abstractApiBean.error.actionNotPermitted")))
                 .statusCode(UNAUTHORIZED.getStatusCode());
 
         // Link the dataset to the new dataverse
@@ -2972,7 +3132,7 @@ public class DatasetsIT {
         Response deleteLinkingDatasetResponse = UtilIT.deleteDatasetLink(datasetId.longValue(), dataverseAlias, apiToken2);
         deleteLinkingDatasetResponse.prettyPrint();
         deleteLinkingDatasetResponse.then().assertThat()
-                .body("message", equalTo("User @" + username2 + " is not permitted to perform requested action."))
+                .body("message", equalTo(BundleUtil.getStringFromBundle("abstractApiBean.error.actionNotPermitted")))
                 .statusCode(UNAUTHORIZED.getStatusCode());
 
         // Give the user curator rights for the target dataverse to show that they can add and delete the link later
@@ -3076,7 +3236,7 @@ public class DatasetsIT {
         // This should return an empty list, as the dataset should have no locks just yet:
         Response checkDatasetLocks = UtilIT.checkDatasetLocks(datasetId.longValue(), null, apiToken);
         checkDatasetLocks.prettyPrint();
-        JsonArray emptyArray = Json.createArrayBuilder().build();
+        JsonArray emptyArray = JsonUtil.createArrayBuilder().build();
         checkDatasetLocks.then().assertThat()
                 .body("data", equalTo(emptyArray))
                 .statusCode(200);
@@ -3089,11 +3249,18 @@ public class DatasetsIT {
                 .statusCode(200);
         
         // Check again: 
-        // This should return an empty list, as the dataset should have no locks just yet:
+        // This should no longer return an empty list, as the dataset now has a lock:
         checkDatasetLocks = UtilIT.checkDatasetLocks(datasetId.longValue(), "Ingest", apiToken);
         checkDatasetLocks.prettyPrint();
         checkDatasetLocks.then().assertThat()
                 .body("data[0].lockType", equalTo("Ingest"))
+                .statusCode(200);
+
+        // Confirm that when getting the dataset, the lock is also listed
+        Response getDatasetJson = UtilIT.nativeGet(datasetId, apiToken);
+        getDatasetJson.prettyPrint();
+        getDatasetJson.then().assertThat()
+                .body("data.locks[0]", equalTo("Ingest"))
                 .statusCode(200);
         
         // Try to lock the dataset with the same type lock, AGAIN 
@@ -3208,6 +3375,13 @@ public class DatasetsIT {
         checkDatasetLocks.prettyPrint();
         checkDatasetLocks.then().assertThat()
                 .body("data", equalTo(emptyArray))
+                .statusCode(200);
+
+        // Confirm that when getting the dataset, the lock is also no longer listed
+        getDatasetJson = UtilIT.nativeGet(datasetId, apiToken);
+        getDatasetJson.prettyPrint();
+        getDatasetJson.then().assertThat()
+                .body("data.locks", equalTo(emptyArray))
                 .statusCode(200);
     }
     
@@ -3413,7 +3587,7 @@ public class DatasetsIT {
         linkDatasetsResponse.prettyPrint();
         linkDatasetsResponse.then().assertThat()
                 .statusCode(OK.getStatusCode());
-        JsonObject linkDatasets = Json.createReader(new StringReader(linkDatasetsResponse.asString())).readObject();
+        JsonObject linkDatasets = JsonUtil.getJsonObject(linkDatasetsResponse.asString());
         JsonArray lst = linkDatasets.getJsonObject("data").getJsonArray("linked-dataverses");
         List<Integer> ids = List.of(dataverse2Id, dataverse3Id);
         List<Integer> uniqueids = new ArrayList<>();
@@ -3628,15 +3802,13 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Response fileMetadataDdiUserNoAuth = UtilIT.getFileMetadata(fileId, "ddi", apiTokenNoAuth);
         fileMetadataDdiUserNoAuth.prettyPrint();
         fileMetadataDdiUserNoAuth.then().assertThat()
-                .statusCode(BAD_REQUEST.getStatusCode())
-                .body("message", equalTo("You do not have permission to download this file."));
+                .statusCode(FORBIDDEN.getStatusCode());
 
         // Guest users (not logged in) are also blocked.
         Response fileMetadataDdiGuest = UtilIT.getFileMetadata(fileId, "ddi");
         fileMetadataDdiGuest.prettyPrint();
         fileMetadataDdiGuest.then().assertThat()
-                .statusCode(BAD_REQUEST.getStatusCode())
-                .body("message", equalTo("You do not have permission to download this file."));
+                .statusCode(FORBIDDEN.getStatusCode());
     }
 
     @Test
@@ -3656,6 +3828,12 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         createDatasetResponse.prettyPrint();
         Integer datasetId = UtilIT.getDatasetIdFromResponse(createDatasetResponse);
 
+        Response unauthorizedUser = UtilIT.createRandomUser();
+        String unauthorizedApiToken = UtilIT.getApiTokenFromResponse(unauthorizedUser);
+        Response unauthorizedMetadataUpdate = UtilIT.updateDatasetJsonLDMetadata(datasetId, unauthorizedApiToken,
+                "not valid JSON-LD", true);
+        unauthorizedMetadataUpdate.then().assertThat().statusCode(FORBIDDEN.getStatusCode());
+
         // Get the metadata with the semantic api
         Response response = UtilIT.getDatasetJsonLDMetadata(datasetId, apiToken);
         response.then().assertThat().statusCode(OK.getStatusCode());
@@ -3672,7 +3850,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         
 
         String expectedJsonLD = UtilIT.getDatasetJson("scripts/search/tests/data/dataset-finch1.jsonld");
-        jo = Json.createObjectBuilder(jo).remove("@id").remove("http://schema.org/dateModified").build();
+        jo = JsonUtil.createObjectBuilder(jo).remove("@id").remove("http://schema.org/dateModified").build();
         String jsonLD = jo.toString();
 
         // ToDo: Are the static pars as expected
@@ -3703,9 +3881,17 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         // Look for a second description
         jsonLDString = getData(response.getBody().asString());
         jsonLDObject = JSONLDUtil.decontextualizeJsonLD(jsonLDString);
-        assertEquals("New description",
-                ((JsonObject) jsonLDObject.getJsonArray("https://dataverse.org/schema/citation/dsDescription").get(1))
-                        .getString("https://dataverse.org/schema/citation/dsDescriptionValue"));
+        JsonArray descriptions = jsonLDObject.getJsonArray("https://dataverse.org/schema/citation/dsDescription");
+        assertEquals(2, descriptions.size(), "Should have two descriptions");
+        boolean foundNewDescription = false;
+        for (int i = 0; i < descriptions.size(); i++) {
+            JsonObject desc = descriptions.getJsonObject(i);
+            if ("New description".equals(desc.getString("https://dataverse.org/schema/citation/dsDescriptionValue"))) {
+                foundNewDescription = true;
+                break;
+            }
+        }
+        assertTrue(foundNewDescription, "Should find 'New description' in the descriptions array");
 
         // Can't add terms of use with replace=false and a value already set (single
         // valued field)
@@ -3817,6 +4003,14 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         response.then().assertThat().statusCode(OK.getStatusCode());
         response.prettyPeek();
         String expectedString = getData(response.getBody().asString());
+        // Recreating only works with published datasets, so we'll mock that this was published.
+        JsonObject draftMetadata = JsonUtil.getJsonObject(expectedString);
+        expectedString = JsonUtil.createObjectBuilder(draftMetadata)
+                .add("schema:version", "1.0")
+                .add("schema:creativeWorkStatus", "RELEASED")
+                .add("schema:datePublished", LocalDate.now().toString())
+                .build()
+                .toString();
         
         // Delete the dataset via native API
         Response deleteDatasetResponse = UtilIT.deleteDatasetViaNativeApi(datasetId, apiToken);
@@ -3832,9 +4026,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String body = response.getBody().asString();
         response.then().assertThat().statusCode(CREATED.getStatusCode());
 
-        try (StringReader rdr = new StringReader(body)) {
-            datasetId = Json.createReader(rdr).readObject().getJsonObject("data").getInt("id");
-        }
+        datasetId = JsonUtil.getJsonObject(body).getJsonObject("data").getInt("id");
         // Get the jsonLD metadata for what we recreated
         response = UtilIT.getDatasetJsonLDMetadata(datasetId, apiToken);
         response.then().assertThat().statusCode(OK.getStatusCode());
@@ -3843,7 +4035,13 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         JsonObject jsonLD = JSONLDUtil.decontextualizeJsonLD(jsonLDString);
 
         JsonObject expectedJsonLD = JSONLDUtil.decontextualizeJsonLD(expectedString);
-        expectedJsonLD = Json.createObjectBuilder(expectedJsonLD).remove("@id").remove("http://schema.org/dateModified")
+        expectedJsonLD = JsonUtil.createObjectBuilder(expectedJsonLD)
+                .remove("@id")
+                .remove("http://schema.org/dateModified")
+                // :startmigration treats the dataset as DRAFT again, so remove our mocks
+                .add("http://schema.org/version", "DRAFT")
+                .add("http://schema.org/creativeWorkStatus", "DRAFT")
+                .remove("http://schema.org/datePublished")
                 .build();
         // ToDo: Assert that the semantic api response is the same (everything in the
         // expected version is in the new one - deleting the @id and dateModified means
@@ -3939,7 +4137,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Response getStatusAfterReset = UtilIT.getDatasetCurationStatus(datasetId, apiToken, false);
         getStatusAfterReset.then().assertThat().statusCode(OK.getStatusCode());
     
-        JsonObject statusAfterReset = Json.createReader(new StringReader(getStatusAfterReset.body().asString())).readObject();
+        JsonObject statusAfterReset = JsonUtil.getJsonObject(getStatusAfterReset.body().asString());
         assertFalse(statusAfterReset.containsKey("label"));
     
         // Attempt to set invalid status
@@ -3953,7 +4151,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         // Verify that the current curation label is now empty after publishing
         Response getStatusAfterPublish = UtilIT.getDatasetCurationStatus(datasetId, apiToken, false);
         getStatusAfterPublish.then().assertThat().statusCode(OK.getStatusCode());
-        JsonObject statusAfterPublish = Json.createReader(new StringReader(getStatusAfterPublish.body().asString())).readObject();
+        JsonObject statusAfterPublish = JsonUtil.getJsonObject(getStatusAfterPublish.body().asString());
         JsonObject dataObject = statusAfterPublish.getJsonObject("data");
         assertFalse(dataObject.containsKey("label"), "Curation label should be empty after publishing");
           
@@ -3970,7 +4168,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         // Verify the label was set
         Response getStatusAfterSet = UtilIT.getDatasetCurationStatus(datasetId, apiToken, false);
         getStatusAfterSet.then().assertThat().statusCode(OK.getStatusCode());
-        JsonObject statusAfterSet = Json.createReader(new StringReader(getStatusAfterSet.body().asString())).readObject();
+        JsonObject statusAfterSet = JsonUtil.getJsonObject(getStatusAfterSet.body().asString());
         JsonObject dataInSecondDraft = statusAfterSet.getJsonObject("data");
         assertEquals("State 2", dataInSecondDraft.getString("label"), "Curation label should be set to State 2");
         
@@ -3981,7 +4179,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         // Verify that the current curation label is now empty after updatecurrent
         Response getStatusAfterUpdateCurrent = UtilIT.getDatasetCurationStatus(datasetId, apiToken, false);
         getStatusAfterUpdateCurrent.then().assertThat().statusCode(OK.getStatusCode());
-        JsonObject statusAfterUpdateCurrent = Json.createReader(new StringReader(getStatusAfterUpdateCurrent.body().asString())).readObject();
+        JsonObject statusAfterUpdateCurrent = JsonUtil.getJsonObject(getStatusAfterUpdateCurrent.body().asString());
         JsonObject dataAfterUpdateCurrent = statusAfterUpdateCurrent.getJsonObject("data");
         assertFalse(dataAfterUpdateCurrent.containsKey("label"), "Curation label should be empty after updatecurrent");
         
@@ -3990,7 +4188,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         getHistoryAfterUpdateCurrent.then().assertThat().statusCode(OK.getStatusCode());
         
         // Extract the data array from the response
-        JsonObject responseObj = Json.createReader(new StringReader(getHistoryAfterUpdateCurrent.body().asString())).readObject();
+        JsonObject responseObj = JsonUtil.getJsonObject(getHistoryAfterUpdateCurrent.body().asString());
         JsonArray historyAfterUpdateCurrent = responseObj.getJsonArray("data");
         
         // Verify history contains the State 2 label
@@ -4016,15 +4214,11 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
     }
 
     private JsonArray getDataAsJsonArray(String body) {
-        try (StringReader rdr = new StringReader(body)) {
-            return Json.createReader(rdr).readObject().getJsonArray("data");
-        }
+        return JsonUtil.getJsonObject(body).getJsonArray("data");
     }
     
     private JsonObject getDataAsJsonObject(String body) {
-        try (StringReader rdr = new StringReader(body)) {
-            return Json.createReader(rdr).readObject().getJsonObject("data");
-        }
+        return JsonUtil.getJsonObject(body).getJsonObject("data");
     }
     private String getData(String body) {
             return getDataAsJsonObject(body).toString();
@@ -4056,7 +4250,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Path pathtoScript = Paths.get(java.nio.file.Files.createTempDirectory(null) + File.separator + "run.sh");
         java.nio.file.Files.write(pathtoScript, "#!/bin/bash\necho hello".getBytes());
 
-        JsonObjectBuilder json1 = Json.createObjectBuilder()
+        JsonObjectBuilder json1 = JsonUtil.createObjectBuilder()
                 .add("description", "A script to reproduce results.")
                 .add("directoryLabel", "code");
 
@@ -4146,7 +4340,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .body("data.fileAccessRequest", equalTo(true));
 
         String pathToTestFile = "src/test/resources/images/coffeeshop.png";
-        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId2), pathToTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId2), pathToTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         String fileId = JsonPath.from(uploadResponse.body().asString()).getString("data.files[0].dataFile.id");
@@ -4275,7 +4469,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Path pathtoScript = Paths.get(java.nio.file.Files.createTempDirectory(null) + File.separator + "run.sh");
         java.nio.file.Files.write(pathtoScript, "#!/bin/bash\necho hello".getBytes());
 
-        JsonObjectBuilder json1 = Json.createObjectBuilder()
+        JsonObjectBuilder json1 = JsonUtil.createObjectBuilder()
                 .add("description", "A script to reproduce results.")
                 .add("directoryLabel", "code");
 
@@ -4987,7 +5181,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .statusCode(OK.getStatusCode())
                 .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Submitted"))
                 .body("resource.dates.date[0]", CoreMatchers.equalTo("1999-12-31"))
-                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
+//                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available")) Removed per 12360
                 .body("resource.dates.date[1]", CoreMatchers.equalTo(today))
                 .body("resource.version", equalTo("1.0"));
 
@@ -5032,9 +5226,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .statusCode(OK.getStatusCode())
                 .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Submitted"))
                 .body("resource.dates.date[0]", CoreMatchers.equalTo("1999-12-31"))
-                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Updated"))
+                // per 12294 version 1.0 is Available
+                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
                 .body("resource.dates.date[1]", CoreMatchers.equalTo(today))
-                .body("resource.publicationYear", CoreMatchers.equalTo("2025"));
+                .body("resource.publicationYear", CoreMatchers.equalTo(currentYear));
 
         Response exportDatasetOaiDc = UtilIT.exportDataset(datasetPid, "oai_dc", apiToken, true);
         exportDatasetOaiDc.prettyPrint();
@@ -5123,20 +5318,24 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         exportDataciteV10NotDeaccessioned.prettyPrint();
         exportDataciteV10NotDeaccessioned.then().assertThat()
                 .statusCode(OK.getStatusCode())
-                .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Submitted"))
-                .body("resource.dates.date[0]", CoreMatchers.equalTo("1999-12-31"))
-                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
-                .body("resource.dates.date[1]", CoreMatchers.equalTo(today))
+                //Per 12361 citation date should be type "Issued" citation date as calculated by dataset citation
+                .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Issued"))
+                .body("resource.dates.date[0]", CoreMatchers.equalTo(today))
+                //per 12360 not using available
+                //.body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
+                .body("resource.dates.date[1]", CoreMatchers.equalTo("1999-12-31"))
                 .body("resource.version", equalTo("1.0"));
 
         Response exportDataciteLatestPublishedNotDeaccessioned = UtilIT.exportDataset(datasetPid, "Datacite", false, DS_VERSION_LATEST_PUBLISHED, apiToken);
         exportDataciteLatestPublishedNotDeaccessioned.prettyPrint();
         exportDataciteLatestPublishedNotDeaccessioned.then().assertThat()
                 .statusCode(OK.getStatusCode())
-                .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Submitted"))
-                .body("resource.dates.date[0]", CoreMatchers.equalTo("1999-12-31"))
-                .body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
-                .body("resource.dates.date[1]", CoreMatchers.equalTo(today))
+                //Per 12361 citation date should be type "Issued" citation date as calculated by dataset citation
+                .body("resource.dates.date[0].@dateType", CoreMatchers.equalTo("Issued"))
+                .body("resource.dates.date[0]", CoreMatchers.equalTo(today))
+                //per 12360 not using available
+                //.body("resource.dates.date[1].@dateType", CoreMatchers.equalTo("Available"))
+                .body("resource.dates.date[1]", CoreMatchers.equalTo("1999-12-31"))
                 .body("resource.version", equalTo("1.0"));
 
         Response deaccessionV10 = UtilIT.deaccessionDataset(datasetPid, "1.0", "retracted", null, apiToken);
@@ -5169,33 +5368,33 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String dataverseAlias = UtilIT.getAliasFromResponse(createDataverse);
         Integer dataverseId = UtilIT.getDataverseIdFromResponse(createDataverse);
 
-        JsonObjectBuilder datasetJson = Json.createObjectBuilder()
-                .add("datasetVersion", Json.createObjectBuilder()
-                        .add("license", Json.createObjectBuilder()
+        JsonObjectBuilder datasetJson = JsonUtil.createObjectBuilder()
+                .add("datasetVersion", JsonUtil.createObjectBuilder()
+                        .add("license", JsonUtil.createObjectBuilder()
                                 .add("name", "CC0 1.0")
                                 .add("uri", "http://creativecommons.org/publicdomain/zero/1.0")
                         )
-                        .add("metadataBlocks", Json.createObjectBuilder()
-                                .add("citation", Json.createObjectBuilder()
-                                        .add("fields", Json.createArrayBuilder()
-                                                .add(Json.createObjectBuilder()
+                        .add("metadataBlocks", JsonUtil.createObjectBuilder()
+                                .add("citation", JsonUtil.createObjectBuilder()
+                                        .add("fields", JsonUtil.createArrayBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
                                                         .add("typeName", "title")
                                                         .add("value", "Test dataset")
                                                         .add("typeClass", "primitive")
                                                         .add("multiple", false)
                                                 )
-                                                .add(Json.createObjectBuilder()
-                                                        .add("value", Json.createArrayBuilder()
-                                                                .add(Json.createObjectBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
+                                                        .add("value", JsonUtil.createArrayBuilder()
+                                                                .add(JsonUtil.createObjectBuilder()
                                                                         .add("authorName",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "Simpson, Homer")
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
                                                                                         .add("typeName", "authorName")
                                                                         )
                                                                         .add("authorAffiliation",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "https://ror.org/03vek6s52")
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
@@ -5207,11 +5406,11 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                                                         .add("multiple", true)
                                                         .add("typeName", "author")
                                                 )
-                                                .add(Json.createObjectBuilder()
-                                                        .add("value", Json.createArrayBuilder()
-                                                                .add(Json.createObjectBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
+                                                        .add("value", JsonUtil.createArrayBuilder()
+                                                                .add(JsonUtil.createObjectBuilder()
                                                                         .add("datasetContactEmail",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "hsimpson@mailinator.com")
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
@@ -5222,11 +5421,11 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                                                         .add("multiple", true)
                                                         .add("typeName", "datasetContact")
                                                 )
-                                                .add(Json.createObjectBuilder()
-                                                        .add("value", Json.createArrayBuilder()
-                                                                .add(Json.createObjectBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
+                                                        .add("value", JsonUtil.createArrayBuilder()
+                                                                .add(JsonUtil.createObjectBuilder()
                                                                         .add("dsDescriptionValue",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "Just a test dataset.")
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
@@ -5237,26 +5436,26 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                                                         .add("multiple", true)
                                                         .add("typeName", "dsDescription")
                                                 )
-                                                .add(Json.createObjectBuilder()
-                                                        .add("value", Json.createArrayBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
+                                                        .add("value", JsonUtil.createArrayBuilder()
                                                                 .add("Other")
                                                         )
                                                         .add("typeClass", "controlledVocabulary")
                                                         .add("multiple", true)
                                                         .add("typeName", "subject")
                                                 )
-                                                .add(Json.createObjectBuilder()
-                                                        .add("value", Json.createArrayBuilder()
-                                                                .add(Json.createObjectBuilder()
+                                                .add(JsonUtil.createObjectBuilder()
+                                                        .add("value", JsonUtil.createArrayBuilder()
+                                                                .add(JsonUtil.createObjectBuilder()
                                                                         .add("authorName",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "https://ror.org/01cwqze88") // NIH
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
                                                                                         .add("typeName", "grantNumberAgency")
                                                                         )
                                                                         .add("authorAffiliation",
-                                                                                Json.createObjectBuilder()
+                                                                                JsonUtil.createObjectBuilder()
                                                                                         .add("value", "12345")
                                                                                         .add("typeClass", "primitive")
                                                                                         .add("multiple", false)
@@ -5628,7 +5827,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Test Tabular Tag Name
         String pathToTabularTestFile = "src/test/resources/tab/test.tab";
-        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadTabularFileResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         String tabularFileId = uploadTabularFileResponse.getBody().jsonPath().getString("data.files[0].dataFile.id");
@@ -5684,7 +5883,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Creating a categorized test file
         String pathToTestFile = "src/test/resources/images/coffeeshop.png";
-        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadResponse.then().assertThat().statusCode(OK.getStatusCode());
         String dataFileId = uploadResponse.getBody().jsonPath().getString("data.files[0].dataFile.id");
         String testCategory = "testCategory";
@@ -5807,7 +6006,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Test tabular tag name criteria
         String pathToTabularTestFile = "src/test/resources/tab/test.tab";
-        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadTabularFileResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         String tabularFileId = uploadTabularFileResponse.getBody().jsonPath().getString("data.files[0].dataFile.id");
@@ -5896,7 +6095,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Creating a categorized test file
         String pathToTestFile = "src/test/resources/images/coffeeshop.png";
-        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadResponse.then().assertThat().statusCode(OK.getStatusCode());
         String dataFileId = uploadResponse.getBody().jsonPath().getString("data.files[0].dataFile.id");
         String testCategory = "testCategory";
@@ -6024,7 +6223,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Upload test tabular file
         String pathToTabularTestFile = "src/test/resources/tab/test.tab";
-        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadTabularFileResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         int tabularOriginalSize = 157;
@@ -6063,7 +6262,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .body("message", equalTo("Invalid mode: " + invalidMode));
 
         // Upload second test tabular file (same source as before)
-        uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, Json.createObjectBuilder().build(), apiToken);
+        uploadTabularFileResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTabularTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadTabularFileResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         // Ensure tabular file is ingested
@@ -6284,7 +6483,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Response createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverseAlias, apiToken);
         Integer datasetId = UtilIT.getDatasetIdFromResponse(createDataset);
 
-        Response storageDrivers = UtilIT.listStorageDrivers(apiToken);
+        Response storageDrivers = UtilIT.listStorageDrivers(apiToken, dataverseAlias);
         storageDrivers.prettyPrint();
         JsonObject data = JsonUtil.getJsonObject(storageDrivers.getBody().asString());
         String first = data.getJsonObject("data").keySet().iterator().next();
@@ -6342,7 +6541,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
 
         // Upload file
         String pathToTestFile = "src/test/resources/images/coffeeshop.png";
-        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, Json.createObjectBuilder().build(), apiToken);
+        Response uploadResponse = UtilIT.uploadFileViaNative(Integer.toString(datasetId), pathToTestFile, JsonUtil.createObjectBuilder().build(), apiToken);
         uploadResponse.then().assertThat().statusCode(OK.getStatusCode());
 
         String fileId = JsonPath.from(uploadResponse.body().asString()).getString("data.files[0].dataFile.id");
@@ -6460,10 +6659,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String identifier = JsonPath.from(getDatasetJsonBeforePublishing.getBody().asString()).getString("data.identifier");
         String datasetPersistentId = protocol + ":" + authority + "/" + identifier;
         // used for all added files
-        JsonObjectBuilder json = Json.createObjectBuilder()
+        JsonObjectBuilder json = JsonUtil.createObjectBuilder()
                 .add("description", "my description")
                 .add("directoryLabel", "/data/subdir1/")
-                .add("categories", Json.createArrayBuilder()
+                .add("categories", JsonUtil.createArrayBuilder()
                         .add("Data")
                 );
         JsonObject jsonObj = json.build();
@@ -6605,10 +6804,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String identifier = JsonPath.from(getDatasetJsonBeforePublishing.getBody().asString()).getString("data.identifier");
         String datasetPersistentId = protocol + ":" + authority + "/" + identifier;
         // used for all added files
-        JsonObjectBuilder json = Json.createObjectBuilder()
+        JsonObjectBuilder json = JsonUtil.createObjectBuilder()
                 .add("description", "my description")
                 .add("directoryLabel", "/data/subdir1/")
-                .add("categories", Json.createArrayBuilder()
+                .add("categories", JsonUtil.createArrayBuilder()
                         .add("Data")
                 );
         JsonObject jsonObj = json.build();
@@ -6860,10 +7059,22 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String pathToFile = "src/main/webapp/resources/images/dataverseproject.png";
         Response uploadResponse = UtilIT.uploadFileViaNative(String.valueOf(id), pathToFile, apiToken);
         uploadResponse.then().assertThat().statusCode(OK.getStatusCode());
+        Integer fileId = UtilIT.getDataFileIdFromResponse(uploadResponse);
 
         publishDatasetResponse = UtilIT.publishDatasetViaNativeApi(String.valueOf(id), "major", apiToken);
         publishDatasetResponse.prettyPrint();
         publishDatasetResponse.then().assertThat().statusCode(OK.getStatusCode());
+
+        // Remove the file and try to publish again. Dataset still has a file but the new version has none
+        Response deleteResponse = UtilIT.deleteFileInDataset(fileId, apiToken);
+        deleteResponse.prettyPrint();
+        deleteResponse.then().assertThat().statusCode(OK.getStatusCode());
+
+        publishDatasetResponse = UtilIT.publishDatasetViaNativeApi(String.valueOf(id), "major", apiToken);
+        publishDatasetResponse.prettyPrint();
+        publishDatasetResponse.then().assertThat()
+                .statusCode(FORBIDDEN.getStatusCode())
+                .body("message", containsString( BundleUtil.getStringFromBundle("dataset.mayNotPublish.FilesRequired")));
     }
     
     @Test
@@ -6885,7 +7096,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String pathToFile4 = "scripts/api/data/licenses/licenseCC-BY-NC-ND-4.0.json";
         String pathToFile5 = "scripts/api/data/licenses/licenseCC-BY-ND-4.0.json";
 
-        JsonObjectBuilder json = Json.createObjectBuilder();
+        JsonObjectBuilder json = JsonUtil.createObjectBuilder();
         json.add("description", "File 1");
         Response addFile1Response = UtilIT.uploadFileViaNative(datasetId.toString(), pathToFile1, json.build(), apiToken);
         Long file1Id = JsonPath.from(addFile1Response.body().asString()).getLong("data.files[0].dataFile.id");
@@ -6907,7 +7118,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         Long file5Id = JsonPath.from(addFile5Response.body().asString()).getLong("data.files[0].dataFile.id");
 
         // Delete files 1 and 2
-        JsonArrayBuilder fileIdsToDelete = Json.createArrayBuilder();
+        JsonArrayBuilder fileIdsToDelete = JsonUtil.createArrayBuilder();
         fileIdsToDelete.add(file1Id);
         fileIdsToDelete.add(file2Id);
 
@@ -6937,7 +7148,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .statusCode(OK.getStatusCode());
 
         // Delete files 3 and 4 from the published dataset
-        fileIdsToDelete = Json.createArrayBuilder();
+        fileIdsToDelete = JsonUtil.createArrayBuilder();
         fileIdsToDelete.add(file3Id);
         fileIdsToDelete.add(file4Id);
 
@@ -6957,7 +7168,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         // Test error conditions
 
         // Try to delete a non-existent file
-        fileIdsToDelete = Json.createArrayBuilder();
+        fileIdsToDelete = JsonUtil.createArrayBuilder();
         fileIdsToDelete.add(999999L);
 
         deleteFilesResponse = UtilIT.deleteDatasetFiles(datasetId.toString(), fileIdsToDelete.build(), apiToken);
@@ -6977,7 +7188,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String unauthorizedUserApiToken = UtilIT.getApiTokenFromResponse(createSecondUser);
 
         //Reset to a valid file id
-        fileIdsToDelete = Json.createArrayBuilder();
+        fileIdsToDelete = JsonUtil.createArrayBuilder();
         fileIdsToDelete.add(file5Id);
         deleteFilesResponse = UtilIT.deleteDatasetFiles(datasetId.toString(), fileIdsToDelete.build(), unauthorizedUserApiToken);
         deleteFilesResponse.then().assertThat()
@@ -7021,17 +7232,17 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String pathToFile2 = "scripts/api/data/licenses/licenseCC-BY-4.0.json";
         String pathToFile3 = "scripts/search/ds.tsv";
 
-        JsonObjectBuilder json = Json.createObjectBuilder();
+        JsonObjectBuilder json = JsonUtil.createObjectBuilder();
         json.add("description", "File 1");
         Response addFile1Response = UtilIT.uploadFileViaNative(datasetId.toString(), pathToFile1, json.build(), apiToken);
         Integer file1Id = UtilIT.getDataFileIdFromResponse(addFile1Response);
 
-        json = Json.createObjectBuilder();
+        json = JsonUtil.createObjectBuilder();
         json.add("description", "File 2");
         Response addFile2Response = UtilIT.uploadFileViaNative(datasetId.toString(), pathToFile2, json.build(), apiToken);
         Integer file2Id = UtilIT.getDataFileIdFromResponse(addFile2Response);
 
-        json = Json.createObjectBuilder();
+        json = JsonUtil.createObjectBuilder();
         json.add("description", "File 3");
         Response addFile3Response = UtilIT.uploadFileViaNative(datasetId.toString(), pathToFile3, json.build(), apiToken);
         Integer file3Id = UtilIT.getDataFileIdFromResponse(addFile3Response);
@@ -7039,22 +7250,22 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         assertTrue(UtilIT.sleepForLock(datasetId.longValue(), "Ingest", apiToken, UtilIT.MAXIMUM_INGEST_LOCK_DURATION), "Failed test if Ingest Lock exceeds max duration for " + pathToFile3);
         
         // Prepare JSON for updating file metadata
-        JsonArrayBuilder filesArrayBuilder = Json.createArrayBuilder();
-        filesArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder filesArrayBuilder = JsonUtil.createArrayBuilder();
+        filesArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file1Id)
                 .add("label", "Updated File 1")
                 .add("directoryLabel", "dir1/")
                 .add("description", "Updated description for File 1")
-                .add("categories", Json.createArrayBuilder().add("Category 1").add("Category 2"))
+                .add("categories", JsonUtil.createArrayBuilder().add("Category 1").add("Category 2"))
                 .add("provFreeForm", "Updated provenance for File 1")
                 .add("restrict", true));
 
-        filesArrayBuilder.add(Json.createObjectBuilder()
+        filesArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file2Id)
                 .add("label", "Updated File 2")
                 .add("directoryLabel", "dir2/")
                 .add("description", "Updated description for File 2")
-                .add("categories", Json.createArrayBuilder().add("Category 3"))
+                .add("categories", JsonUtil.createArrayBuilder().add("Category 3"))
                 .add("provFreeForm", "Updated provenance for File 2"));
 
         // Test updating file metadata
@@ -7076,8 +7287,8 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 assertEquals("Updated File 1", file.getString("label"));
                 assertEquals("dir1", file.getString("directoryLabel"));
                 assertEquals("Updated description for File 1", dataFile.getString("description"));
-                assertTrue(dataFile.getJsonArray("categories").contains(Json.createValue("Category 1")));
-                assertTrue(dataFile.getJsonArray("categories").contains(Json.createValue("Category 2")));
+                assertTrue(dataFile.getJsonArray("categories").contains(JsonUtil.createValue("Category 1")));
+                assertTrue(dataFile.getJsonArray("categories").contains(JsonUtil.createValue("Category 2")));
                 assertTrue(file.getBoolean("restricted"));
                 
                 // Check provFreeForm for file1
@@ -7089,7 +7300,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 assertEquals("Updated File 2", file.getString("label"));
                 assertEquals("dir2", file.getString("directoryLabel"));
                 assertEquals("Updated description for File 2", dataFile.getString("description"));
-                assertTrue(dataFile.getJsonArray("categories").contains(Json.createValue("Category 3")));
+                assertTrue(dataFile.getJsonArray("categories").contains(JsonUtil.createValue("Category 3")));
                 
                 // Check provFreeForm for file2
                 Response provResponse = UtilIT.getProvFreeForm(file2Id.toString(), apiToken);
@@ -7100,8 +7311,8 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         }
 
         // Test updating the same file with the same restrict value
-        JsonArrayBuilder sameRestrictValueArrayBuilder = Json.createArrayBuilder();
-        sameRestrictValueArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder sameRestrictValueArrayBuilder = JsonUtil.createArrayBuilder();
+        sameRestrictValueArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file1Id)
                 .add("restrict", true));
 
@@ -7111,8 +7322,8 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .body("message", containsString("is already restricted"));
 
         // Test updating a file not in the dataset
-        JsonArrayBuilder invalidFilesArrayBuilder = Json.createArrayBuilder();
-        invalidFilesArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder invalidFilesArrayBuilder = JsonUtil.createArrayBuilder();
+        invalidFilesArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", 999999)
                 .add("label", "Invalid File"));
 
@@ -7128,8 +7339,8 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         publishDatasetResponse.then().assertThat()
                 .statusCode(OK.getStatusCode());
 
-        JsonArrayBuilder postPublishFilesArrayBuilder = Json.createArrayBuilder();
-        postPublishFilesArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder postPublishFilesArrayBuilder = JsonUtil.createArrayBuilder();
+        postPublishFilesArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file3Id)
                 .add("label", "Updated File 3 After Publication")
                 .add("description", "Updated description for File 3 after publication"));
@@ -7153,10 +7364,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         }
 
      // Test adding dataFileTags to a non-tabular file (should fail)
-        JsonArrayBuilder nonTabularTagsArrayBuilder = Json.createArrayBuilder();
-        nonTabularTagsArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder nonTabularTagsArrayBuilder = JsonUtil.createArrayBuilder();
+        nonTabularTagsArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file1Id)
-                .add("dataFileTags", Json.createArrayBuilder().add("Survey")));
+                .add("dataFileTags", JsonUtil.createArrayBuilder().add("Survey")));
 
         Response nonTabularTagsResponse = UtilIT.updateDatasetFilesMetadata(datasetId.toString(), nonTabularTagsArrayBuilder.build(), apiToken);
         nonTabularTagsResponse.then().assertThat()
@@ -7164,10 +7375,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
                 .body("message", containsString(BundleUtil.getStringFromBundle("file.metadata.datafiletag.not_tabular")));
 
         // Test adding valid dataFileTags to a tabular file (file3 is ds.tsv, which is tabular)
-        JsonArrayBuilder validTagsArrayBuilder = Json.createArrayBuilder();
-        validTagsArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder validTagsArrayBuilder = JsonUtil.createArrayBuilder();
+        validTagsArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file3Id)
-                .add("dataFileTags", Json.createArrayBuilder().add(DataFileTag.TagType.Survey.toString()).add(DataFileTag.TagType.Survey.toString())));
+                .add("dataFileTags", JsonUtil.createArrayBuilder().add(DataFileTag.TagType.Survey.toString()).add(DataFileTag.TagType.Survey.toString())));
 
         Response validTagsResponse = UtilIT.updateDatasetFilesMetadata(datasetId.toString(), validTagsArrayBuilder.build(), apiToken);
         validTagsResponse.then().assertThat()
@@ -7184,7 +7395,7 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
             JsonObject dataFile = file.getJsonObject("dataFile");
             if (dataFile.getInt("id") == file3Id) {
                 JsonArray tabularTags = dataFile.getJsonArray("tabularTags");
-                if (tabularTags != null && tabularTags.contains(Json.createValue(DataFileTag.TagType.Survey.toString())) && tabularTags.contains(Json.createValue(DataFileTag.TagType.Survey.toString()))) {
+                if (tabularTags != null && tabularTags.contains(JsonUtil.createValue(DataFileTag.TagType.Survey.toString())) && tabularTags.contains(JsonUtil.createValue(DataFileTag.TagType.Survey.toString()))) {
                     foundValidTags = true;
                     break;
                 }
@@ -7193,10 +7404,10 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         assertTrue(foundValidTags);
 
         // Test adding an invalid dataFileTag to a tabular file
-        JsonArrayBuilder invalidTagsArrayBuilder = Json.createArrayBuilder();
-        invalidTagsArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder invalidTagsArrayBuilder = JsonUtil.createArrayBuilder();
+        invalidTagsArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file3Id)
-                .add("dataFileTags", Json.createArrayBuilder().add("InvalidTag")));
+                .add("dataFileTags", JsonUtil.createArrayBuilder().add("InvalidTag")));
 
         Response invalidTagsResponse = UtilIT.updateDatasetFilesMetadata(datasetId.toString(), invalidTagsArrayBuilder.build(), apiToken);
         invalidTagsResponse.then().assertThat()
@@ -7209,8 +7420,8 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         String secondApiToken = UtilIT.getApiTokenFromResponse(createSecondUser);
 
         // Attempt to update file metadata with the second user
-        JsonArrayBuilder unauthorizedFilesArrayBuilder = Json.createArrayBuilder();
-        unauthorizedFilesArrayBuilder.add(Json.createObjectBuilder()
+        JsonArrayBuilder unauthorizedFilesArrayBuilder = JsonUtil.createArrayBuilder();
+        unauthorizedFilesArrayBuilder.add(JsonUtil.createObjectBuilder()
                 .add("dataFileId", file3Id)
                 .add("label", "Unauthorized Update")
                 .add("description", "This update should not be allowed"));
@@ -7365,6 +7576,159 @@ createDataset = UtilIT.createRandomDatasetViaNativeApi(dataverse1Alias, apiToken
         updateLicenseResponse = UtilIT.updateLicense(datasetId.toString(), "{ \"name\": \"CC BY 4.0\" }", apiToken);
         updateLicenseResponse.then().assertThat()
                 .statusCode(UNAUTHORIZED.getStatusCode());
+    }
+
+    @Test
+    public void testExcludeEmailOverride() {
+        // Create super user
+        String apiToken = getSuperuserToken();
+        // Create user with no permission
+        String apiTokenNoPerms = UtilIT.createRandomUserGetToken();
+        // Create Collection
+        String collectionAlias = UtilIT.createRandomCollectionGetAlias(apiToken);
+        // Publish Collection
+        UtilIT.publishDataverseViaNativeApi(collectionAlias, apiToken).prettyPrint();
+        // Create Dataset
+        Response createDataset = UtilIT.createRandomDatasetViaNativeApi(collectionAlias, apiToken);
+        createDataset.then().assertThat()
+                .statusCode(CREATED.getStatusCode());
+        Integer datasetId = UtilIT.getDatasetIdFromResponse(createDataset);
+        String datasetPid = JsonPath.from(createDataset.asString()).getString("data.persistentId");
+        // Publish Dataset
+        UtilIT.publishDatasetViaNativeApi(datasetId, "major", apiToken).prettyPrint();
+
+        // Setting is not set - datasetContactEmail will NOT be excluded
+        Response response = UtilIT.getDatasetVersion(datasetPid, DS_VERSION_LATEST_PUBLISHED, apiToken);
+        response.then().assertThat().statusCode(OK.getStatusCode());
+        String json = response.prettyPrint();
+        assertTrue(json.contains("datasetContactName"));
+        assertTrue(json.contains("datasetContactEmail"));
+
+        UtilIT.setSetting(SettingsServiceBean.Key.ExcludeEmailFromExport, "true");
+
+        // User does not ignore the setting - datasetContactEmail will be excluded
+        response = UtilIT.getDatasetVersion(datasetPid, DS_VERSION_LATEST_PUBLISHED, apiToken);
+        response.then().assertThat().statusCode(OK.getStatusCode());
+        json = response.prettyPrint();
+        assertTrue(json.contains("datasetContactName"));
+        assertTrue(!json.contains("datasetContactEmail"));
+
+        // User has permission to ignore the setting allowing the datasetContactEmail to be included in the response
+        response = UtilIT.getDatasetVersion(datasetPid, DS_VERSION_LATEST_PUBLISHED, apiToken, true, false, false, true);
+        response.then().assertThat().statusCode(OK.getStatusCode());
+        json = response.prettyPrint();
+        assertTrue(json.contains("datasetContactName"));
+        assertTrue(json.contains("datasetContactEmail"));
+
+        // User has no permission to override the setting - datasetContactEmail will be excluded
+        response = UtilIT.getDatasetVersion(datasetPid, DS_VERSION_LATEST_PUBLISHED, apiTokenNoPerms, true, false, false, true);
+        response.then().assertThat().statusCode(OK.getStatusCode());
+        json = response.prettyPrint();
+        assertTrue(json.contains("datasetContactName"));
+        assertTrue(!json.contains("datasetContactEmail"));
+    }
+
+    @Test
+    public void testGetDatasetWithTermsOfUseAndGuestbook() throws IOException, JsonParseException {
+        String apiToken = getSuperuserToken();
+        Response createDataverseResponse = UtilIT.createRandomDataverse(apiToken);
+        String ownerAlias = UtilIT.getAliasFromResponse(createDataverseResponse);
+
+        Response createDatasetResponse = UtilIT.createRandomDatasetViaNativeApi(ownerAlias, apiToken);
+        createDatasetResponse.prettyPrint();
+        String persistentId = UtilIT.getDatasetPersistentIdFromResponse(createDatasetResponse);
+        Integer datasetId = UtilIT.getDatasetIdFromResponse(createDatasetResponse);
+
+        // Create a Guestbook
+        Guestbook guestbook = UtilIT.createRandomGuestbook(ownerAlias, persistentId, apiToken);
+
+        // Create a license for Terms of Use
+        String jsonString = """
+            {
+               "customTerms": {
+                 "termsOfUse": "testTermsOfUse"
+                }
+            }
+            """;
+        Response updateLicenseResponse = UtilIT.updateLicense(datasetId.toString(), jsonString, apiToken);
+        updateLicenseResponse.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.message", equalTo(BundleUtil.getStringFromBundle("datasets.api.updateLicense.success")));
+
+        // Enable the Guestbook with invalid enable flag
+        Response guestbookEnableResponse = UtilIT.enableGuestbook(ownerAlias, guestbook.getId(), apiToken, "x");
+        guestbookEnableResponse.prettyPrint();
+        guestbookEnableResponse.then().assertThat()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .body("message", startsWith("Illegal value"));
+
+        Response getDataset = UtilIT.getDatasetVersions(persistentId, apiToken);
+        getDataset.prettyPrint();
+        getDataset.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data[0].termsOfUse", equalTo("testTermsOfUse"))
+                .body("data[0].guestbookId", equalTo(guestbook.getId().intValue()));
+
+        getDataset = UtilIT.nativeGet(datasetId, apiToken);
+        getDataset.prettyPrint();
+        getDataset.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.guestbookId", equalTo(guestbook.getId().intValue()));
+
+        Response getGuestbook = UtilIT.getGuestbook(guestbook.getId(), apiToken);
+        getGuestbook.prettyPrint();
+        getGuestbook.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.id", equalTo(guestbook.getId().intValue()));
+
+        getGuestbook = UtilIT.getGuestbook(-1L, apiToken);
+        getGuestbook.prettyPrint();
+        getGuestbook.then().assertThat().statusCode(NOT_FOUND.getStatusCode());
+
+        // remove the guestbook from the dataset
+        Response removeGuestbook = UtilIT.updateDatasetGuestbook(persistentId, null, apiToken);
+        removeGuestbook.prettyPrint();
+        removeGuestbook.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.message", startsWith("Guestbook removed"));
+        // remove the already removed guestbook from the dataset
+        removeGuestbook = UtilIT.updateDatasetGuestbook(persistentId, null, apiToken);
+        removeGuestbook.prettyPrint();
+        removeGuestbook.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.message", startsWith("No Guestbook to remove"));
+
+        // Get the dataset to show that the guestbook was removed
+        getDataset = UtilIT.nativeGet(datasetId, apiToken);
+        getDataset.prettyPrint();
+        getDataset.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.guestbookId", equalTo(null));
+
+        // Disable the Guestbook
+        guestbookEnableResponse = UtilIT.enableGuestbook(ownerAlias, guestbook.getId(), apiToken, Boolean.FALSE.toString());
+        guestbookEnableResponse.prettyPrint();
+        guestbookEnableResponse.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.message", startsWith("Guestbook"));
+
+        // Fail to add a disabled Guestbook to the Dataset
+        Response setGuestbook = UtilIT.updateDatasetGuestbook(persistentId, guestbook.getId(), apiToken);
+        setGuestbook.prettyPrint();
+        setGuestbook.then().assertThat()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .body("message", startsWith("Failed to update dataset guestbook"));
+
+        // Enable the Guestbook. Add it to the Dataset. Then disable it.
+        // Show that the guestbook is still returned in the dataset Json even if it's disabled
+        UtilIT.enableGuestbook(ownerAlias, guestbook.getId(), apiToken, Boolean.TRUE.toString()).prettyPrint();
+        UtilIT.updateDatasetGuestbook(persistentId, guestbook.getId(), apiToken).prettyPrint();
+        UtilIT.enableGuestbook(ownerAlias, guestbook.getId(), apiToken, Boolean.FALSE.toString()).prettyPrint();
+        getDataset = UtilIT.nativeGet(datasetId, apiToken);
+        getDataset.prettyPrint();
+        getDataset.then().assertThat()
+                .statusCode(OK.getStatusCode())
+                .body("data.guestbookId", equalTo(guestbook.getId().intValue()));
     }
 
     private String getSuperuserToken() {

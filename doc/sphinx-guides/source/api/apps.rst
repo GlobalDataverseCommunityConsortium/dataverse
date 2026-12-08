@@ -118,6 +118,13 @@ Java
 
 Please note that there is a Java library for Dataverse Software APIs listed in the :doc:`client-libraries` section.
 
+pids-ark
+~~~~~~~~
+
+A standalone Java plugin that adds initial Archival Resource Key (ARK) support to Dataverse installations without modifying core code. It generates ARKs directly in Dataverse using your institution's NAAN and shoulder (with modern-form ``https://n2t.net/ark:...`` URLs) for resolution via N2T.net or ARKs.org.
+
+https://github.com/gdcc/pids-ark
+
 DVUploader
 ~~~~~~~~~~
 
@@ -131,6 +138,13 @@ Dataverse for Android
 Dataverse Software on Android makes use of a Dataverse installation's Search API.
 
 https://github.com/IQSS/dataverse-android
+
+DVImportExport
+~~~~~~~~~~~~~~
+
+The open-source DVImportExport tool is a command-line tool for exporting/importing dataverses, datasets and files from one Dataverse instance to another. Source code, jar files and documentation are available on Gitlab. DVImportExport is developed at the Luxembourg Centre for Contemporary and Digital History of the Université de Luxembourg.
+
+https://gitlab.com/uniluxembourg/c2dh/dataverse/dataverse-import-export
 
 Go
 --
@@ -164,7 +178,7 @@ OpenScholar
 
 The Dataverse Software module from OpenScholar allows a Dataverse installation's widgets to be easily embedded in its web pages:
 
-https://github.com/openscholar/openscholar/tree/SCHOLAR-3.x/openscholar/modules/os_features/os_dataverse
+https://github.com/openscholar/d7-openscholar/tree/SCHOLAR-3.x/openscholar/modules/os_features/os_dataverse 
 
 Ruby
 ----

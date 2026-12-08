@@ -178,6 +178,18 @@ public class SettingsServiceBean {
         WorkflowsAdminIpWhitelist,
         
         /**
+         * Represents the workflow identifier for the "pre-publish dataset" operation.
+         * This identifier is used to manage and define the specific workflow
+         * triggered before a dataset is published within the application.
+         */
+        PrePublishDatasetWorkflowId,
+        /**
+         * Represents the configuration key for specifying the workflow identifier that
+         * will be executed after a dataset has been published.
+         */
+        PostPublishDatasetWorkflowId,
+        
+        /**
          * A special secret that, if set, needs to be given when trying to manage internal users.
          * This key was formerly known as "BuiltinUsers.KEY", which never was a setting name aligning with the others.
          * At some future point this setting should be moved to JvmSettings (so we consume proper secrets)
@@ -291,13 +303,14 @@ public class SettingsServiceBean {
          */
         @Deprecated(since = "6.2", forRemoval = true)
         SystemEmail, 
-        /* size limit for Tabular data file ingests */
-        /* (can be set separately for specific ingestable formats; in which 
-        case the actual stored option will be TabularIngestSizeLimit:{FORMAT_NAME}
-        where {FORMAT_NAME} is the format identification tag returned by the 
-        getFormatName() method in the format-specific plugin; "sav" for the 
-        SPSS/sav format, "RData" for R, etc.
-        for example: :TabularIngestSizeLimit:RData */
+        
+        /**
+        <p>Size limit (in bytes) for tabular file ingest. Accepts either a single numeric value or JSON for per-format control.</p>
+        <p>Values: -1 (or absent) = no limit, 0 = disable ingest, >0 = byte threshold, or JSON object.</p>
+        <p>JSON object allows setting a "default" (same as single byte value) and override limits per-format for: CSV, DTA, POR, Rdata, SAV, XLSX.
+        Example: <code>{"default": "536870912", "CSV": "0", "Rdata": "1000000"}</code></p>
+        <p>Format names are case-insensitive. Invalid settings disable ingest until corrected.</p>
+        */
         TabularIngestSizeLimit,
         /* Validate physical files in the dataset when publishing, if the dataset size less than the threshold limit */
         DatasetChecksumValidationSizeLimit,
@@ -312,6 +325,18 @@ public class SettingsServiceBean {
         Whether to display the publish text for every published version
         */
         DatasetPublishPopupCustomTextOnAllVersions,
+        /**
+         The message added to a popup upon dataset submit for review
+         */
+        DatasetSubmitForReviewPopupCustomText,
+        /*
+        Publish Disclaimer text. If this setting exists user must acknowledge before a Dataset can be published
+         */
+        PublishDatasetDisclaimerText,
+        /*
+        Submit for review Disclaimer text. If this setting exists user must acknowledge before a Dataset can be submitted for review
+         */
+        SubmitForReviewDatasetDisclaimerText,
         /*
         Whether Harvesting (OAI) service is enabled
         */
@@ -472,6 +497,12 @@ public class SettingsServiceBean {
          */
         
         ArchiverClassName,
+        /*
+         * Only create an archival Bag for a dataset version if all prior versions have
+         * been successfully archived
+         */
+        ArchiveOnlyIfEarlierVersionsAreArchived,
+        
         /**
          * Custom settings for each archiver. See list below.
          */
@@ -640,6 +671,12 @@ public class SettingsServiceBean {
          */
         SendNotificationOnDatasetCreation,
         /**
+         * A boolean setting that, if true will send an email and notification to users
+         * when a Dataset is moved. Messages go to those who have the
+         * ability/permission necessary to publish the dataset
+         */
+        SendNotificationOnDatasetMove,
+        /**
          * A JSON Object containing named comma separated sets(s) of allowed labels (up
          * to 32 characters, spaces allowed) that can be set on draft datasets, via API
          * or UI by users with the permission to publish a dataset. (Set names are
@@ -647,7 +684,7 @@ public class SettingsServiceBean {
          * the states in an organizations curation process(es) and are intended to help
          * users/curators track the progress of a dataset through an externally defined
          * curation process. Only one set of labels are allowed per dataset (defined via
-         * API by a superuser per collection (UI or API) or per dataset (API only)). A
+         * API by a scoped superuser per collection (UI or API) or per dataset (API only)). A
          * dataset may only have one label at a time and if a label is set, it will be
          * removed at publication time. This functionality is disabled when this setting
          * is empty/not set.
@@ -742,7 +779,7 @@ public class SettingsServiceBean {
         FileCategories,
         CreateDataFilesMaxErrorsToDisplay,
 
-        ContactFeedbackMessageSizeLimit,
+        ContactFeedbackMessageSizeLimit,        
         //Experimental setting to allow connecting to a GET external search service expecting a GET request with query parameter mirroring the search API query parameters (without search_service) 
         GetExternalSearchUrl,
         //Experimental setting to provide a display name for the GET external search service
@@ -756,6 +793,8 @@ public class SettingsServiceBean {
         COARNotifyRelationshipAnnouncementTriggerFields,
         // JSON specification of the targets to send announcements to
         COARNotifyRelationshipAnnouncementTargets,
+        // Configurable delay between harvesting calls, when required to avoid triggering rate limits
+        HarvestingClientCallRateLimit
         ;
 
         @Override
@@ -783,16 +822,13 @@ public class SettingsServiceBean {
             // Cut off the ":" we verified is present before
             String normalizedKey = key.substring(1);
             
-            // Iterate through all the known keys and return on match (case sensitive!)
             // We are case sensitive here because Dataverse implicitely uses case sensitive keys everywhere!
-            for (SettingsServiceBean.Key k : SettingsServiceBean.Key.values()) {
-                if (k.name().equals(normalizedKey)) {
-                    return k;
-                }
+            try {
+                return SettingsServiceBean.Key.valueOf(normalizedKey);
+            } catch (IllegalArgumentException e) {
+                // Fall through on no match - return null for invalid keys
+                return null;
             }
-            
-            // Fall through on no match
-            return null;
         }
     }
     
@@ -1181,7 +1217,7 @@ public class SettingsServiceBean {
      */
     public JsonObject listAllAsJson() {
         Set<Setting> settings = new HashSet<>(em.createNamedQuery("Setting.findAll", Setting.class).getResultList());
-        JsonObjectBuilder response = Json.createObjectBuilder();
+        JsonObjectBuilder response = JsonUtil.createObjectBuilder();
         
         // Iterate over all the settings and add them to the response.
         settings.forEach(setting -> {
@@ -1290,11 +1326,11 @@ public class SettingsServiceBean {
         
         static JsonObjectBuilder convertToJson(Map<Setting, Op> operationalDetails) {
             // Create a nice represenation of what happened as Json
-            JsonObjectBuilder jbo = Json.createObjectBuilder();
-            JsonArrayBuilder created = Json.createArrayBuilder();
-            JsonArrayBuilder updated = Json.createArrayBuilder();
-            JsonArrayBuilder deleted = Json.createArrayBuilder();
-            JsonArrayBuilder unchanged = Json.createArrayBuilder();
+            JsonObjectBuilder jbo = JsonUtil.createObjectBuilder();
+            JsonArrayBuilder created = JsonUtil.createArrayBuilder();
+            JsonArrayBuilder updated = JsonUtil.createArrayBuilder();
+            JsonArrayBuilder deleted = JsonUtil.createArrayBuilder();
+            JsonArrayBuilder unchanged = JsonUtil.createArrayBuilder();
             
             operationalDetails.forEach((setting, op) -> {
                 String name = convertToJsonKey(setting);

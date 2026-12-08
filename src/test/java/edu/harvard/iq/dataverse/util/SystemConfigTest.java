@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -92,10 +93,11 @@ class SystemConfigTest {
     
         // then
         assertTrue(result.startsWith("100.100"), "'" + result + "' not starting with 100.100");
-        assertTrue(result.contains("build"));
         
         // Cannot test this here - there might be the bundle file present which is not under test control
         //assertTrue(result.endsWith("FOOBAR"), "'" + result + "' not ending with FOOBAR");
+        // Not sure what to do about this. The above is correct, if there is a BuildNumber.properties
+        // file present on the developer's system, it will take precedence. - L.A. 
     }
     
     @Test
@@ -201,11 +203,60 @@ class SystemConfigTest {
         assertEquals(1, result.size());
         assertEquals(0L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
     }
-    
+
     @Test
-    void testGetTabularIngestSizeLimitsWithJsonButUnsupportedJsonInt() {
+    public void testGetHarvestingClientRequestIntervals() {
+
+        // Test with setting not set will return default 0.0
         // given
-        String invalidJson = "{\"default\": 0}";
+        doReturn(null).when(settingsService).getValueForKey(SettingsServiceBean.Key.HarvestingClientCallRateLimit);
+        // when
+        Map<String, Float> result = systemConfig.getHarvestingClientRequestIntervals();
+        // then
+        assertEquals(1, result.size());
+        assertEquals(0, result.get(SystemConfig.DEFAULT_KEY));
+
+        // Test with good client
+        String value = "{\"harvarddv\": 0.9, \"default\": 0.0}";
+        // given
+        doReturn(value).when(settingsService).getValueForKey(SettingsServiceBean.Key.HarvestingClientCallRateLimit);
+        // when
+        result = systemConfig.getHarvestingClientRequestIntervals();
+        // then
+        assertEquals(2, result.size());
+        assertTrue(result.containsKey("harvarddv"));
+        assertTrue(result.containsKey("default"));
+        assertEquals(0.9F, systemConfig.getHarvestingClientRequestInterval("harvarddv"));
+        assertEquals(0.0F, systemConfig.getHarvestingClientRequestInterval("notFoundSoDefault"));
+
+        // Test with missing default will create default 0.0
+        value = "{\"harvarddv\": 0.9}";
+        // given
+        doReturn(value).when(settingsService).getValueForKey(SettingsServiceBean.Key.HarvestingClientCallRateLimit);
+        // when
+        result = systemConfig.getHarvestingClientRequestIntervals();
+        // then
+        assertEquals(2, result.size());
+        assertTrue(result.containsKey("default"));
+        assertEquals(0.0F, systemConfig.getHarvestingClientRequestInterval("default"));
+
+        // Test with invalid JSON (value as string instead of float) will default setting to default 0.0
+        value = "{\"harvarddv1\": 0.9, \"harvarddv2\": \"string\"}";
+        // given
+        doReturn(value).when(settingsService).getValueForKey(SettingsServiceBean.Key.HarvestingClientCallRateLimit);
+        // when
+        result = systemConfig.getHarvestingClientRequestIntervals();
+        // then
+        assertEquals(1, result.size());
+        assertTrue(result.containsKey("default"));
+        assertTrue(!result.containsKey("harvarddv1"));
+        assertTrue(!result.containsKey("harvarddv2"));
+    }
+    
+    @ParameterizedTest
+    @ValueSource(strings = {"", "{ invalid: }"})
+    void testGetTabularIngestSizeLimitsWithInvalidJson(String invalidJson) {
+        // given
         doReturn(invalidJson).when(settingsService).getValueForKey(SettingsServiceBean.Key.TabularIngestSizeLimit);
         
         // when
@@ -216,10 +267,10 @@ class SystemConfigTest {
         assertEquals(0L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
     }
     
-    @Test
-    void testGetTabularIngestSizeLimitsWithInvalidJson() {
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "{[{\"tsv\": 1}]}", "{ \"invalid\": \"foobar\" }", "{ \"tsv\": 1.5}", "{ \"tsv\": \"1.0\"}"})
+    void testGetTabularIngestSizeLimitsWithInvalidNumbersInValidJson(String invalidJson) {
         // given
-        String invalidJson = "{invalid:}";
         doReturn(invalidJson).when(settingsService).getValueForKey(SettingsServiceBean.Key.TabularIngestSizeLimit);
         
         // when
@@ -230,17 +281,33 @@ class SystemConfigTest {
         assertEquals(0L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
     }
     
-    @Test
-    void testGetTabularIngestSizeLimitsWithInvalidNumberInValidJson() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{ \"tSv\": 1.0 }", "{ \"tsv\": \"1\"}", "{ \"tsv\": 1 }"})
+    void testGetTabularIngestSizeLimitsWithValidNumbersInValidJson(String validConfig) {
         // given
-        String invalidJson = "{\"csv\": \"this-is-not-a-number\", \"tSv\": \"10000\"}";
-        doReturn(invalidJson).when(settingsService).getValueForKey(SettingsServiceBean.Key.TabularIngestSizeLimit);
+        doReturn(validConfig).when(settingsService).getValueForKey(SettingsServiceBean.Key.TabularIngestSizeLimit);
         
         // when
         Map<String, Long> result = systemConfig.getTabularIngestSizeLimits();
         
         // then
-        assertEquals(1, result.size());
-        assertEquals(0L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
+        assertEquals(2, result.size());
+        assertEquals(-1L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
+        assertEquals(1L, (long) result.get("tsv"));
+    }
+    
+    @ParameterizedTest
+    @ValueSource(strings = {"{ \"tSv\": 429496729600.0 }", "{ \"tsv\": \"429496729600\"}", "{ \"tsv\": 429496729600 }"})
+    void testGetTabularIngestSizeLimitsWithValidLongNumbers(String validConfig) {
+        // given
+        doReturn(validConfig).when(settingsService).getValueForKey(SettingsServiceBean.Key.TabularIngestSizeLimit);
+        
+        // when
+        Map<String, Long> result = systemConfig.getTabularIngestSizeLimits();
+        
+        // then
+        assertEquals(2, result.size());
+        assertEquals(-1L, (long) result.get(SystemConfig.TABULAR_INGEST_SIZE_LIMITS_DEFAULT_KEY));
+        assertEquals(429496729600L, (long) result.get("tsv"));
     }
 }

@@ -9,12 +9,17 @@ import edu.harvard.iq.dataverse.engine.command.impl.UpdateDatasetThumbnailComman
 import edu.harvard.iq.dataverse.util.BundleUtil;
 import edu.harvard.iq.dataverse.util.FileUtil;
 import edu.harvard.iq.dataverse.util.JsfHelper;
+import edu.harvard.iq.dataverse.util.SystemConfig;
+
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jakarta.ejb.EJB;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.context.FacesContext;
 import jakarta.faces.view.ViewScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -31,14 +36,20 @@ public class DatasetWidgetsPage implements java.io.Serializable {
     DatasetServiceBean datasetService;
 
     @EJB
+    DataFileServiceBean dataFileService;
+
+    @EJB
     EjbDataverseEngine commandEngine;
+    
+    @EJB
+    SystemConfig systemConfig;
 
     @Inject
     DataverseRequestServiceBean dvRequestService;
 
     private Long datasetId;
     private Dataset dataset;
-    private List<DatasetThumbnail> datasetThumbnails;
+    private List<DatasetThumbnail> datasetThumbnails = new ArrayList<>();
     /**
      * A preview image of either the current or (potentially unsaved) future
      * thumbnail.
@@ -67,8 +78,12 @@ public class DatasetWidgetsPage implements java.io.Serializable {
         if (!permissionsWrapper.canIssueCommand(dataset, UpdateDatasetVersionCommand.class)) {
             return permissionsWrapper.notAuthorized();
         }
-        datasetThumbnails = DatasetUtil.getThumbnailCandidates(dataset, considerDatasetLogoAsCandidate, ImageThumbConverter.DEFAULT_DATASETLOGO_SIZE);
-        datasetThumbnail = dataset.getDatasetThumbnail(ImageThumbConverter.DEFAULT_DATASETLOGO_SIZE);
+        // Use lazy thumbnail candidates to defer expensive base64 generation
+        // until the thumbnail selection dialog is actually opened.
+        datasetThumbnails = DatasetUtil.getThumbnailCandidates(dataset, false, ImageThumbConverter.DEFAULT_DATASETLOGO_SIZE);
+        // If we can edit (due to permission check above) assume we can view unpublished and should see a non-public thumbnail 
+        datasetThumbnail = dataset.getDatasetThumbnail(
+                ImageThumbConverter.DEFAULT_DATASETLOGO_SIZE, true);
         if (datasetThumbnail != null) {
             DataFile dataFile = datasetThumbnail.getDataFile();
             if (dataFile != null) {
@@ -114,8 +129,33 @@ public class DatasetWidgetsPage implements java.io.Serializable {
         this.datasetFileThumbnailToSwitchTo = datasetFileThumbnailToSwitchTo;
     }
 
+
     public void setDataFileAsThumbnail() {
         logger.fine("setDataFileAsThumbnail clicked");
+        String selectedIdStr = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap().get("selectedThumbnailId");
+        if (selectedIdStr != null && !selectedIdStr.isEmpty()) {
+            try {
+                Long fileId = Long.parseLong(selectedIdStr);
+                if (datasetThumbnails != null) {
+                    for (DatasetThumbnail thumb : datasetThumbnails) {
+                        if (thumb.getDataFile() != null && fileId.equals(thumb.getDataFile().getId())) {
+                            datasetFileThumbnailToSwitchTo = thumb.getDataFile();
+                            break;
+                        }
+                    }
+                }
+                if (datasetFileThumbnailToSwitchTo == null || !fileId.equals(datasetFileThumbnailToSwitchTo.getId())) {
+                    if (dataFileService != null) {
+                        datasetFileThumbnailToSwitchTo = dataFileService.find(fileId);
+                    }
+                }
+            } catch (NumberFormatException nfe) {
+                logger.warning("Invalid selectedThumbnailId: " + selectedIdStr);
+            }
+        }
+        if (datasetFileThumbnailToSwitchTo == null) {
+            return;
+        }
         updateDatasetThumbnailCommand = new UpdateDatasetThumbnailCommand(dvRequestService.getDataverseRequest(), dataset, UpdateDatasetThumbnailCommand.UserIntent.setDatasetFileAsThumbnail, datasetFileThumbnailToSwitchTo.getId(), null);
         String base64image = ImageThumbConverter.getImageThumbnailAsBase64(datasetFileThumbnailToSwitchTo, ImageThumbConverter.DEFAULT_DATASETLOGO_SIZE);
         datasetThumbnail = new DatasetThumbnail(base64image, datasetFileThumbnailToSwitchTo);
@@ -131,6 +171,12 @@ public class DatasetWidgetsPage implements java.io.Serializable {
     public void handleImageFileUpload(FileUploadEvent event) {
         logger.fine("handleImageFileUpload clicked");
         UploadedFile uploadedFile = event.getFile();
+        long maxSize = systemConfig.getThumbnailSizeLimitImage();
+        if (!FileUtil.isUploadedFileAnImage(uploadedFile, maxSize)) {
+            FacesMessage msg = new FacesMessage(FacesMessage.SEVERITY_ERROR, "Only image files are allowed.", "Only image files under " + maxSize + " bytes are allowed.");
+            FacesContext.getCurrentInstance().addMessage(null, msg);
+            return;
+        }
         try {
             updateDatasetThumbnailCommand = new UpdateDatasetThumbnailCommand(dvRequestService.getDataverseRequest(), dataset, UpdateDatasetThumbnailCommand.UserIntent.setNonDatasetFileAsThumbnail, null, uploadedFile.getInputStream());
         } catch (IOException ex) {

@@ -9,18 +9,6 @@ import edu.harvard.iq.dataverse.authorization.users.AuthenticatedUser;
 import edu.harvard.iq.dataverse.authorization.users.User;
 import edu.harvard.iq.dataverse.externaltools.ExternalTool;
 import edu.harvard.iq.dataverse.util.StringUtil;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.text.SimpleDateFormat;
-import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.Calendar;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
-import java.util.logging.Logger;
 import jakarta.ejb.EJB;
 import jakarta.ejb.Stateless;
 import jakarta.ejb.TransactionAttribute;
@@ -30,9 +18,15 @@ import jakarta.inject.Named;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.Query;
-import jakarta.persistence.StoredProcedureQuery;
 import jakarta.persistence.TypedQuery;
 import org.apache.commons.text.StringEscapeUtils;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.logging.Logger;
 /**
  *
  * @author skraffmiller
@@ -97,6 +91,8 @@ public class GuestbookResponseServiceBean {
     
     
     private static SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("MM/d/yyyy");
+
+    private static final String DOWNLOAD_COUNT_QUERY = "select count(*) from GuestbookResponse where eventtype != '" + GuestbookResponse.ACCESS_REQUEST + "'";
     
     @PersistenceContext(unitName = "VDCNet-ejbPU")
     private EntityManager em;
@@ -117,10 +113,19 @@ public class GuestbookResponseServiceBean {
     }
 
     public List<GuestbookResponse> findAllByGuestbookId(Long guestbookId) {
+        return findAllByGuestbookId(guestbookId, null, null);
+    }
+    public List<GuestbookResponse> findAllByGuestbookId(Long guestbookId, Integer offset, Integer limit) {
+        if (guestbookId != null) {
+            TypedQuery<GuestbookResponse> query = em.createQuery("select o from GuestbookResponse as o where o.guestbook.id = " + guestbookId + " order by o.responseTime desc", GuestbookResponse.class);
+            if (offset != null) {
+                query.setFirstResult(offset);
+            }
+            if (limit != null) {
+                query.setMaxResults(limit);
+            }
 
-        if (guestbookId == null) {
-        } else {
-            return em.createQuery("select o from GuestbookResponse as o where o.guestbook.id = " + guestbookId + " order by o.responseTime desc", GuestbookResponse.class).getResultList();
+            return query.getResultList();
         }
         return null;
     }
@@ -171,7 +176,7 @@ public class GuestbookResponseServiceBean {
     
     public StringBuilder convertGuestbookResponsesToCSV ( Map<Integer, Object> customQandAs, Map<Integer, String> datasetTitles, Object[] result) throws IOException {
 
-            Integer guestbookResponseId = (Integer)result[0];
+            Integer guestbookResponseId = ((Number)result[0]).intValue();
             
             StringBuilder sb = new StringBuilder();
             
@@ -185,7 +190,7 @@ public class GuestbookResponseServiceBean {
 
             
             // Dataset name: 
-            Integer datasetId = (Integer) result[2];
+            Integer datasetId = ((Number) result[2]).intValue();
             String datasetTitle = datasetTitles.get(datasetId);
             sb.append(datasetTitle == null ? "" : StringEscapeUtils.escapeCsv(datasetTitle));
             sb.append(SEPARATOR);
@@ -304,16 +309,16 @@ public class GuestbookResponseServiceBean {
                 // guestbook responses - can make a difference on a guestbook with 
                 // an insane amount of responses. -- L.A.
                 customQandAs = mapCustomQuestionAnswersAsLists(dataverseId, 
-                        guestbookId, 
-                        (Integer)(guestbookResults.get(0)[0]), 
-                        (Integer)(guestbookResults.get(guestbookResults.size()-1)[0]));
+                        guestbookId,
+                        ((Number) guestbookResults.get(0)[0]).intValue(),
+                        ((Number) guestbookResults.get(guestbookResults.size()-1)[0]).intValue());
             }
         }
 
         for (Object[] result : guestbookResults) {
             Object[] singleResult = new Object[6];
 
-            Integer guestbookResponseId = (Integer) result[0];
+            Integer guestbookResponseId = result[0] == null ? null : ((Number) result[0]).intValue();
 
             if (guestbookResponseId != null) {
                 singleResult[0] = result[1];
@@ -391,7 +396,7 @@ public class GuestbookResponseServiceBean {
 
         if (customResponses != null) {
             for (Object[] response : customResponses) {
-                Integer responseId = (Integer) response[2];
+                Integer responseId = ((Number) response[2]).intValue();
 
                 if (asString) {
                     // as combined strings of comma-separated question and answer values
@@ -488,17 +493,25 @@ public class GuestbookResponseServiceBean {
         return (Long) query.getSingleResult();
     }
 
-    public Long findCountAll() {
-        return findCountAll(null);
-    }
-
     public Long findCountAll(Long dataverseId) {
-        String queryString;
-        if (dataverseId != null) {
-            queryString = "select count(o.id) from GuestbookResponse  o,  DvObject v where o.dataset_id = v.id and v.owner_id = " + dataverseId + " ";
-        } else {
-            queryString = "select count(o.id) from GuestbookResponse  o ";
+      
+        if (dataverseId == null) {
+            return null;
         }
+        
+        // Note that this method used to support NULL dataverseId, 
+        // in which case it counted ALL the guestbookresponse rows
+        // for the entire instance: 
+        // queryString = "select count(o.id) from GuestbookResponse  o ";
+        // I removed this code (it was not being used, thankfully) since
+        // the query can be insanely expensive on a large production table. 
+        // That's why we use a stored procedure to "estimate" its size, in 
+        // the dedicated getTotalDownloadCount() method further below, for 
+        // example, when we need to show the total number of downloads on 
+        // the homepage. (L.A.)
+        
+        String queryString = "select count(o.id) from GuestbookResponse  o, DvObject v, Dataset d where o.dataset_id = v.id and v.id = d.id and v.owner_id = " + dataverseId + " ";
+            
 
         Query query = em.createNativeQuery(queryString);
         return (Long) query.getSingleResult();
@@ -762,49 +775,17 @@ public class GuestbookResponseServiceBean {
         }
     }
     
-    private void setUserDefaultResponses(GuestbookResponse guestbookResponse, DataverseSession session, User userIn) {
-        User user;
-        User sessionUser = session.getUser();
-        
-        if (userIn != null){
-            user = userIn;
-        } else{
-            user = sessionUser;
-        }
-         
-        if (user != null) {
-            guestbookResponse.setEmail(getUserEMail(user));
-            guestbookResponse.setName(getUserName(user));
-            guestbookResponse.setInstitution(getUserInstitution(user));
-            guestbookResponse.setPosition(getUserPosition(user));
-            guestbookResponse.setAuthenticatedUser(getAuthenticatedUser(user));
-        } else {
-            guestbookResponse.setEmail("");
-            guestbookResponse.setName("");
-            guestbookResponse.setInstitution("");
-            guestbookResponse.setPosition("");
-            guestbookResponse.setAuthenticatedUser(null);
-        }
-        guestbookResponse.setSessionId(session.toString());
+    private void setUserDefaultResponses(GuestbookResponse guestbookResponse, DataverseSession session, User user) {
+        guestbookResponse.setEmail(getUserEMail(user));
+        guestbookResponse.setName(getUserName(user));
+        guestbookResponse.setInstitution(getUserInstitution(user));
+        guestbookResponse.setPosition(getUserPosition(user));
+        guestbookResponse.setAuthenticatedUser(getAuthenticatedUser(user));
+        guestbookResponse.setSessionId(session != null ? session.toString() : "");
     }
     
     private void setUserDefaultResponses(GuestbookResponse guestbookResponse, DataverseSession session) {
-        User user = session.getUser();
-        
-        if (user != null) {
-            guestbookResponse.setEmail(getUserEMail(user));
-            guestbookResponse.setName(getUserName(user));
-            guestbookResponse.setInstitution(getUserInstitution(user));
-            guestbookResponse.setPosition(getUserPosition(user));
-            guestbookResponse.setAuthenticatedUser(getAuthenticatedUser(user));
-        } else {
-            guestbookResponse.setEmail("");
-            guestbookResponse.setName("");
-            guestbookResponse.setInstitution("");
-            guestbookResponse.setPosition("");
-            guestbookResponse.setAuthenticatedUser(null);
-        }
-        guestbookResponse.setSessionId(session.toString());
+        setUserDefaultResponses(guestbookResponse, session, session.getUser());
     }
 
     public GuestbookResponse initDefaultGuestbookResponse(Dataset dataset, DataFile dataFile, DataverseSession session) {
@@ -839,7 +820,7 @@ public class GuestbookResponseServiceBean {
         }        
         guestbookResponse.setDataset(dataset);
         guestbookResponse.setResponseTime(new Date());
-        guestbookResponse.setSessionId(session.toString());
+        guestbookResponse.setSessionId(session != null ? session.toString() : "");
         guestbookResponse.setEventType(GuestbookResponse.DOWNLOAD);
         setUserDefaultResponses(guestbookResponse, session, user);
         return guestbookResponse;
@@ -899,6 +880,13 @@ public class GuestbookResponseServiceBean {
         return em.find(GuestbookResponse.class, id);
     }
 
+    public Object[] getDatasetIdAndResponseTime(Long id) {
+        List<Object[]> results = em.createQuery("SELECT g.dataset.id, g.responseTime FROM GuestbookResponse g WHERE g.id = :id", Object[].class)
+                .setParameter("id", id)
+                .getResultList();
+        return results.isEmpty() ? null : results.get(0);
+    }
+
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     public void save(GuestbookResponse guestbookResponse) {
         em.persist(guestbookResponse);
@@ -914,24 +902,33 @@ public class GuestbookResponseServiceBean {
         
     public Long getDownloadCountByDataFileId(Long dataFileId) {
         // datafile id is null, will return 0
-        Query query = em.createNativeQuery("select count(o.id) from GuestbookResponse  o  where o.datafile_id  = " + dataFileId + " and eventtype != '" + GuestbookResponse.ACCESS_REQUEST +"'");
-        return (Long) query.getSingleResult();
+        return guestbookResponseCountQuery(null, dataFileId,  null);
     }
     
     public Long getDownloadCountByDatasetId(Long datasetId) {
-        return getDownloadCountByDatasetId(datasetId, null);
+        return guestbookResponseCountQuery(datasetId, null, null);
     }
     
     public Long getDownloadCountByDatasetId(Long datasetId, LocalDate date) {
         // dataset id is null, will return 0        
-        Query query;
-        if(date != null) {
-            query = em.createNativeQuery("select count(o.id) from GuestbookResponse  o  where o.dataset_id  = " + datasetId + " and responsetime < '" + date.toString() + "' and eventtype != '" + GuestbookResponse.ACCESS_REQUEST +"'");
-        }else {
-            query = em.createNativeQuery("select count(o.id) from GuestbookResponse  o  where o.dataset_id  = " + datasetId+ " and eventtype != '" + GuestbookResponse.ACCESS_REQUEST +"'");
+        return guestbookResponseCountQuery(datasetId,  null, date);
+    }
+
+    private Long guestbookResponseCountQuery(Long datasetId, Long datafileId, LocalDate date) {
+        StringBuilder queryStr = new StringBuilder(DOWNLOAD_COUNT_QUERY);
+        if (datasetId != null) {
+            queryStr.append(" and dataset_id = " + datasetId);
+        } else if (datafileId != null) {
+            queryStr.append(" and datafile_id = " + datafileId);
+        } else {
+            return 0L;
         }
-        return (Long) query.getSingleResult();
-    }    
+        if (date != null) {
+            queryStr.append(" and responsetime < '" + date + "'");
+        }
+        queryStr.append(";");
+        return (Long) em.createNativeQuery(queryStr.toString()).getSingleResult();
+    }
 
     public Long getTotalDownloadCount() {
         // dataset id is null, will return 0  
@@ -951,16 +948,12 @@ public class GuestbookResponseServiceBean {
         // somehow. -- L.A. 5.6
         
         
-        try {        
-            StoredProcedureQuery query = this.em.createNamedStoredProcedureQuery("GuestbookResponse.estimateGuestBookResponseTableSize");
-            query.execute();
-            Long totalCount = (Long) query.getOutputParameterValue(1);
-        
-            if (totalCount != null) {
-                return totalCount;
-            }
-        } catch (IllegalArgumentException iae) {
-            // Don't do anything, we'll fall back to using "SELECT COUNT()"
+     // In GuestbookResponseServiceBean.java
+        try {
+            Query query = em.createNativeQuery("SELECT estimateGuestBookResponseTableSize()");
+            return ((Number) query.getSingleResult()).longValue();
+        } catch (Exception e) {
+            // Fall back to using "SELECT COUNT()"
         }
         Query query = em.createNativeQuery("select count(o.id) from GuestbookResponse  o where eventtype != '" + GuestbookResponse.ACCESS_REQUEST +"';");
         return (Long) query.getSingleResult();
@@ -981,7 +974,7 @@ public class GuestbookResponseServiceBean {
 
         if (titleResults != null) {
             for (Object[] titleObj : titleResults) {
-                Integer datasetId = (Integer) titleObj[1];
+                Integer datasetId = ((Number) titleObj[1]).intValue();
                 String datasetTitle = (String) titleObj[0];
                 
                 ret.put(datasetId, datasetTitle);
