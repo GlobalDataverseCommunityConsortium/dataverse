@@ -107,16 +107,16 @@ Erasure Endpoint
 
 .. code-block:: bash
 
-   DELETE /api/files/{id}/erase
+   POST /api/files/{id}/erase
 
 The ``{id}`` parameter accepts either a numeric file ID or a persistent identifier (for example, ``doi:10.5072/FK2...``).
 
 Request Body
 ~~~~~~~~~~~~
 
-The request body is JSON with the following fields:
+The request body is JSON (``Content-Type: application/json``) with the following fields:
 
-- **reason** (required, string): A free-text explanation of why the file is being erased (for example, a GDPR request reference number).
+- **reason** (required, string): A free-text explanation of why the file is being erased (for example, a GDPR request reference number). The reason is public, so it must not contain personal data or other confidential information. The name of the user who performs the erasure is public as well.
 - **confirmationToken** (required on the second step, string): The token returned by the first step.
 - **manuallyErased** (optional, boolean): Set to ``true`` when confirming erasure of a file on a storage location Dataverse cannot write to directly.
 
@@ -130,11 +130,12 @@ To prevent accidental erasure, the API requires two requests:
 .. code-block:: bash
 
    curl -H "X-Dataverse-key: $API_TOKEN" \
-     -X DELETE \
+     -H "Content-Type: application/json" \
+     -X POST \
      -d '{"reason": "GDPR request #12345"}' \
      "$SERVER_URL/api/files/$FILE_ID/erase"
 
-The server validates that the file is published and not harvested, then returns a ``202 Accepted`` response with a confirmation token valid for 5 minutes:
+The server validates that the file is published and not harvested, then returns a ``202 Accepted`` response with a confirmation token. The token is valid for 5 minutes, only for this file and for the user who requested it, and can be used once. An attempt to use it for another file or by another user also uses it up. In an installation with multiple Dataverse servers, both requests must be handled by the same server.
 
 .. code-block:: json
 
@@ -144,7 +145,7 @@ The server validates that the file is published and not harvested, then returns 
      "tokenExpiresInSeconds": 300,
      "fileId": 42,
      "persistentId": "doi:10.5072/FK2...",
-     "message": "To complete the erasure, send another DELETE request with the confirmationToken included."
+     "message": "To complete the erasure, send another POST request with the confirmationToken included."
    }
 
 If the file is stored on a location Dataverse cannot write to (for example, a Globus endpoint or a remote overlay store), the message field indicates that manual deletion is required:
@@ -156,7 +157,7 @@ If the file is stored on a location Dataverse cannot write to (for example, a Gl
      "confirmationToken": "a1b2c3d4-...",
      "tokenExpiresInSeconds": 300,
      "fileId": 42,
-     "message": "This file is stored on a location not directly accessible by Dataverse. Please delete the main file manually, then send another DELETE request with both the confirmationToken and manuallyErased=true to complete the erasure."
+     "message": "This file is stored on a location not directly accessible by Dataverse. Please delete the main file manually, then send another POST request with both the confirmationToken and manuallyErased=true to complete the erasure."
    }
 
 **Step 2 — Confirm the erasure:**
@@ -166,7 +167,8 @@ For files on storage Dataverse can write to directly (local filesystem, S3, Swif
 .. code-block:: bash
 
    curl -H "X-Dataverse-key: $API_TOKEN" \
-     -X DELETE \
+     -H "Content-Type: application/json" \
+     -X POST \
      -d '{"reason": "GDPR request #12345", "confirmationToken": "a1b2c3d4-..."}' \
      "$SERVER_URL/api/files/$FILE_ID/erase"
 
@@ -175,7 +177,8 @@ For files on storage Dataverse cannot write to, after manually deleting the file
 .. code-block:: bash
 
    curl -H "X-Dataverse-key: $API_TOKEN" \
-     -X DELETE \
+     -H "Content-Type: application/json" \
+     -X POST \
      -d '{"reason": "GDPR request #12345", "confirmationToken": "a1b2c3d4-...", "manuallyErased": true}' \
      "$SERVER_URL/api/files/$FILE_ID/erase"
 
@@ -191,6 +194,8 @@ A successful erasure returns a ``200 OK`` response:
 
 If the file is already erased, the endpoint returns ``410 Gone``.
 
+The erasure is first recorded in the database, which blocks access to the file. The content is deleted from storage after that. If the deletion fails, the endpoint returns ``500 Internal Server Error`` and the erasure remains pending. Repeat both steps to try again. Pending erasures have ``deletionPending`` set to ``true`` in the JSON and CSV reports of erased files.
+
 Storage Read and Write Capability Checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -198,7 +203,7 @@ Dataverse determines whether it can erase a file directly by checking the storag
 
 For stores Dataverse cannot write to (such as Globus endpoints or remote overlay stores), Dataverse deletes only cached auxiliary files. The main data file must be deleted manually by the administrator. The API response in Step 1 indicates when manual deletion is required.
 
-When the administrator confirms with ``manuallyErased: true``, Dataverse performs a verification step if the store is readable: it checks whether the main file still exists in storage. If the file is still present, the erasure fails with an error. If the store is not readable by Dataverse either, the confirmation proceeds based on the administrator's assertion alone.
+When the administrator confirms with ``manuallyErased: true``, Dataverse performs a verification step if the store is readable: it checks whether the main file still exists in storage. If the file is still present, the erasure fails with an error. It also fails if the absence of the file cannot be confirmed: a remote overlay store must answer a ``HEAD`` request for the file with ``404`` or ``410``. If the store is not readable by Dataverse either, the confirmation proceeds based on the administrator's assertion alone.
 
 Audit Record
 ~~~~~~~~~~~~
@@ -206,11 +211,25 @@ Audit Record
 Each erasure creates a ``FileErasure`` database record linked to the erased ``DataFile``. The record retains:
 
 - **erasedBy**: The superuser who performed the erasure.
-- **erasedOn**: The timestamp of the erasure.
+- **erasedOn**: The timestamp of the erasure. While the deletion is pending, this is when the erasure was recorded.
+- **deletionPending**: A boolean flag indicating whether the content still has to be deleted from storage.
 - **reason**: The free-text reason provided in the API request.
 - **manuallyDeleted**: A boolean flag indicating whether the main file was deleted manually by the administrator (``true``) or directly by Dataverse (``false``). This flag provides a permanent audit trail distinguishing erasures that involved manual intervention from those handled entirely by Dataverse.
 
 The ``DataFile`` database record is retained with a reference to the ``FileErasure`` record. The storage identifier is preserved (not cleared) so that the original file location can be manually verified after erasure.
+
+Reports
+~~~~~~~
+
+Superusers can list the erased files of the installation, of a collection (including its subcollections) or of a dataset:
+
+.. code-block:: bash
+
+   curl -H "X-Dataverse-key: $API_TOKEN" "$SERVER_URL/api/files/erasedFiles"
+   curl -H "X-Dataverse-key: $API_TOKEN" "$SERVER_URL/api/dataverses/$COLLECTION/erasedFiles"
+   curl -H "X-Dataverse-key: $API_TOKEN" "$SERVER_URL/api/datasets/$DATASET_ID/erasedFiles"
+
+The report is in JSON, or in CSV with the header ``Accept: text/csv``. The optional query parameters ``startDate`` and ``endDate`` limit the report to a range of dates. The format is ``yyyy-MM-dd``, ``yyyy-MM`` or ``yyyy``. Both are inclusive: for example, ``endDate=2026-11`` includes all of November 2026.
 
 Download and Access Blocking
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -218,8 +237,11 @@ Download and Access Blocking
 After erasure, attempts to download the file return HTTP ``410 Gone``. This applies to:
 
 - Single-file downloads via ``GET /api/access/datafile/{id}``.
-- Bulk or bundle downloads that include an erased file.
 - Access requests via ``POST /api/access/datafile/{id}/requestAccess``.
+
+Downloads of multiple files as a zipped bundle, such as downloading all files of a dataset (version) via ``/api/access/dataset/{id}`` or a selection of files via ``/api/access/datafiles``, skip erased files instead of failing. No guestbook responses are recorded for the erased files. The zipped bundle contains an additional file called ``WARNINGS.TXT``, which lists the files that were left out because they have been erased. This file is only included if at least one file was skipped. If all requested files have been erased, the request returns ``410 Gone``.
+
+If a custom zip download service is configured (see ``:CustomZipDownloadServiceUrl``), erased files are also left out of the bundle, but no ``WARNINGS.TXT`` file is added.
 
 Archival Bags and OAI-ORE Exports
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -236,6 +258,7 @@ If a draft (working copy) version exists when a file is erased, the file's metad
 Error Responses
 ~~~~~~~~~~~~~~~
 
-| **400 Bad Request**: Missing or invalid ``reason``; expired or invalid confirmation token; attempt to erase a draft-only file; attempt to erase a harvested file; or attempt to confirm erasure of a file on an inaccessible store without ``manuallyErased: true``.
+| **400 Bad Request**: Missing or invalid ``reason``; expired or invalid confirmation token; attempt to erase a draft-only file; attempt to erase a harvested file; attempt to erase a package file; or attempt to confirm erasure of a file on an inaccessible store without ``manuallyErased: true``.
 | **403 Forbidden**: The requesting user is not a superuser.
 | **410 Gone**: The file has already been erased.
+| **500 Internal Server Error**: The erasure was recorded, but the content could not be deleted from storage. The request can be repeated.

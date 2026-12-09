@@ -19,6 +19,8 @@ import java.util.Objects;
                 query = "SELECT fe FROM FileErasure fe WHERE fe.id=:id"),
         @NamedQuery(name = "FileErasure.findByDataFileId",
                 query = "SELECT fe FROM FileErasure fe WHERE fe.dataFile.id=:dataFileId"),
+        @NamedQuery(name = "FileErasure.countByErasedById",
+                query = "SELECT COUNT(fe) FROM FileErasure fe WHERE fe.erasedBy.id=:userId"),
         @NamedQuery(name = "FileErasure.findByDatasetId",
                 query = "SELECT fe FROM FileErasure fe WHERE fe.dataFile.owner.id=:datasetId"),
         @NamedQuery(name = "FileErasure.findByDataverseId",
@@ -35,7 +37,7 @@ public class FileErasure {
     private Long id;
 
     @OneToOne
-    @JoinColumn(name = "datafile_id", unique = true)
+    @JoinColumn(name = "datafile_id", unique = true, nullable = false)
     private DataFile dataFile;
 
     @ManyToOne
@@ -51,6 +53,13 @@ public class FileErasure {
 
     @Column(nullable = false)
     private boolean manuallyDeleted = false;
+
+    /**
+     * True from the moment the erasure is recorded until the content has been deleted from storage.
+     * The deletion cannot be rolled back, so it is only done after this record has been committed.
+     */
+    @Column(nullable = false)
+    private boolean deletionPending = false;
 
     public FileErasure() {
         this.erasedOn = new Date();
@@ -112,6 +121,14 @@ public class FileErasure {
         this.manuallyDeleted = manuallyDeleted;
     }
 
+    public boolean isDeletionPending() {
+        return deletionPending;
+    }
+
+    public void setDeletionPending(boolean deletionPending) {
+        this.deletionPending = deletionPending;
+    }
+
     public String getFormattedErasedOn() {
         return java.sql.Timestamp.valueOf(erasedOn.toInstant().atZone(java.time.ZoneId.systemDefault()).toLocalDateTime())
                 .toLocalDateTime()
@@ -140,6 +157,7 @@ public class FileErasure {
                 ", erasedOn=" + erasedOn +
                 ", reason='" + reason + '\'' +
                 ", manuallyDeleted=" + manuallyDeleted +
+                ", deletionPending=" + deletionPending +
                 '}';
     }
 }
